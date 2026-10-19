@@ -99,8 +99,9 @@ export function PresencePanel({
           </h2>
           {presence && (
             <p className="muted">
-              {Math.round(presence.confidence * 100)}% dos pontos puderam ser medidos · avaliada em{" "}
+              {Math.round(presence.confidence * 100)}% dos pontos puderam ser medidos · nota recalculada em{" "}
               {formatDateTime(presence.computedAt)}
+              {report?.siteReadAt ? ` · site lido em ${formatDateTime(report.siteReadAt)}` : report ? " · site ainda não lido" : ""}
             </p>
           )}
         </div>

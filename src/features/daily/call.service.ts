@@ -6,7 +6,8 @@ import {
   insertMessageRepository,
 } from "../agent/agent.repository";
 import { confirmOptOut } from "../agent/conversation.service";
-import { getLatestAnalysis, parseBottlenecks } from "../ai/ai.service";
+import { currentBottlenecks, getLatestAnalysis } from "../ai/ai.service";
+import { listSignalsRepository } from "../enrichment/enrichment.repository";
 import type { AiBottleneck } from "../ai/ai.validation";
 import { isCompanySuppressed } from "../compliance/suppression.service";
 import { STATE_LABEL } from "../automation/automation.engine";
@@ -199,18 +200,20 @@ export interface CallDossier {
 }
 
 export async function loadCallDossier(companyId: number): Promise<CallDossier> {
-  const [analysis, channels, feedback, presence] = await Promise.all([
+  const [analysis, channels, feedback, presence, signals] = await Promise.all([
     getLatestAnalysis(companyId),
     listChannelsRepository(companyId),
     listBottleneckFeedback(companyId),
     getPresence(companyId),
+    listSignalsRepository(companyId),
   ]);
 
   return {
     companyId,
     hasDiagnosis: !!analysis,
     opening: analysis?.outreach_angle ?? null,
-    bottlenecks: parseBottlenecks(analysis).map((b) => ({
+    // Gargalo cuja evidência já não existe nos sinais atuais não é mostrado como real.
+    bottlenecks: currentBottlenecks(analysis, signals.map((s) => s.type)).map((b) => ({
       ...b,
       verdict: feedback.get(b.title) ?? null,
     })),

@@ -21,7 +21,7 @@ import {
   getLatestAnalysis,
 } from "../features/ai/ai.service";
 import type { StoredAnalysis } from "../features/ai/ai.service";
-import { parseBottlenecks } from "../features/ai/ai.service";
+import { currentBottlenecks } from "../features/ai/ai.service";
 
 import { label, LEAD_STATUS_LABEL, SCORE_DIMENSION_LABEL, SIGNAL_LABEL, SOURCE_LABEL, humanizeReason } from "../lib/labels";
 import { createProspect } from "../features/prospects/prospect.service";
@@ -408,7 +408,7 @@ export function CompanyDetailPage({ companyId, onBack, onOpenProspect }: Props) 
         <div className="panel-title">
           <h2>Pontuação {score ? `${score.total}/100` : ""}</h2>
           {score && (
-            <span className="counter">confiança {Math.round(score.confidence * 100)}%</span>
+            <span className="counter">dados disponíveis: {Math.round(score.confidence * 100)}%</span>
           )}
         </div>
 
@@ -442,14 +442,14 @@ export function CompanyDetailPage({ companyId, onBack, onOpenProspect }: Props) 
             {signals.map((s) => (
               <li key={s.id}>
                 <strong>{label(SIGNAL_LABEL, s.type)}</strong> — {s.evidence}{" "}
-                <small>({label(SOURCE_LABEL, s.source)}, confiança {Math.round(s.confidence * 100)}%)</small>
+                <small>({label(SOURCE_LABEL, s.source)})</small>
               </li>
             ))}
           </ul>
         )}
       </section>
 
-      {analysis && parseBottlenecks(analysis).length > 0 && (
+      {analysis && currentBottlenecks(analysis, signals.map((x) => x.type)).length > 0 && (
         <section className="panel">
           <div className="panel-title">
             <div>
@@ -459,14 +459,14 @@ export function CompanyDetailPage({ companyId, onBack, onOpenProspect }: Props) 
           </div>
 
           <div className="tasks-list">
-            {parseBottlenecks(analysis).map((b) => (
+            {currentBottlenecks(analysis, signals.map((x) => x.type)).map((b) => (
               <article className="task-item" key={`${b.title}-${b.service_key}`}>
                 <div className="task-body">
                   <strong>{b.title}</strong>
                   <p>{b.impact}</p>
                   <p className="muted">
-                    Evidência: {b.evidence.map((e) => SIGNAL_LABEL[e] ?? e).join(", ")} · confiança{" "}
-                    {Math.round(b.confidence * 100)}%
+                    Evidência: {b.evidence.map((e) => SIGNAL_LABEL[e] ?? e).join(", ")} · confiança declarada pela IA{" "}
+                    {Math.round(b.confidence * 100)}% (não é medição)
                   </p>
                 </div>
                 <div className="task-actions">
@@ -484,7 +484,7 @@ export function CompanyDetailPage({ companyId, onBack, onOpenProspect }: Props) 
         <section className="panel">
           <div className="panel-title">
             <h2>Análise da IA</h2>
-            <span className="counter">confiança {Math.round(analysis.confidence * 100)}%</span>
+            <span className="counter">confiança declarada pela IA {Math.round(analysis.confidence * 100)}% (não é medição)</span>
           </div>
           <div className="detail-grid">
             <span><strong>Resumo:</strong> {analysis.summary}</span>

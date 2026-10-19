@@ -127,7 +127,11 @@ export async function suggestVisualAnswers(
 
   if (!company) throw new Error("Empresa não encontrada.");
 
-  const checklist = VISUAL_CHECKLIST[target]
+  // Só o que um print mostra: o que não aparece (ex.: mensagem automática) fica para o vendedor.
+  const judgeable = VISUAL_CHECKLIST[target].filter((i) => i.visibleInPrint !== false);
+  const today = new Date().toISOString().slice(0, 10).split("-").reverse().join("/");
+
+  const checklist = judgeable
     .map(
       (i) =>
         `- id "${i.id}" — ${i.label}: ${i.question} (OK = ${i.hints.OK}; WARN = ${i.hints.WARN}; FAIL = ${i.hints.FAIL})`,
@@ -137,7 +141,7 @@ export async function suggestVisualAnswers(
   const parts: VisionPart[] = [
     {
       type: "text",
-      text: `Empresa: ${company.name}${company.segment ? ` (${company.segment})` : ""}.\nO que os prints mostram: ${VISUAL_TARGET_LABEL[target]}.\n\nChecklist:\n${checklist}`,
+      text: `Hoje é ${today}. Empresa: ${company.name}${company.segment ? ` (${company.segment})` : ""}.\nO que os prints mostram: ${VISUAL_TARGET_LABEL[target]}.\n\nChecklist:\n${checklist}`,
     },
     ...valid.map((url): VisionPart => ({ type: "image_url", image_url: { url, detail: "high" } })),
   ];
@@ -148,7 +152,8 @@ export async function suggestVisualAnswers(
   ]);
 
   const body = (json ?? {}) as { answers?: unknown; summary?: unknown };
-  const answers = validateAnswers(target, body.answers);
+  const allowed = new Set(judgeable.map((i) => i.id));
+  const answers = validateAnswers(target, body.answers).filter((a) => allowed.has(a.id));
 
   if (answers.length === 0) {
     throw new Error(

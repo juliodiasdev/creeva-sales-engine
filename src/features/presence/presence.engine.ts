@@ -3,6 +3,7 @@ import { legacyLevel } from "../enrichment/website.facts";
 import type { WebsiteFacts } from "../enrichment/website.facts";
 import type { ServiceKey } from "../services/services.service";
 import { isGenericHost, normalizeDomain } from "../../lib/normalize";
+import { segmentIs } from "../../lib/segment";
 import { assessAutomation, automationGaps, automationReason } from "../automation/automation.engine";
 import type { AutomationReport } from "../automation/automation.engine";
 import {
@@ -51,7 +52,7 @@ export type PresenceLevel = "NONE" | "BASIC" | "INTERMEDIATE" | "ADVANCED";
 export const LEVEL_THRESHOLDS = { BASIC: 45, INTERMEDIATE: 70 } as const;
 
 export const LEVEL_LABEL: Record<PresenceLevel, string> = {
-  NONE: "Sem presença digital",
+  NONE: "Sem presença digital encontrada",
   BASIC: "Presença básica",
   INTERMEDIATE: "Presença intermediária",
   ADVANCED: "Presença avançada",
@@ -98,6 +99,8 @@ export interface PresenceReport {
   pending?: string[];
   /** Potencial de automação (agenda, atendimento, vendas, cobrança…). Ausente em relatórios antigos. */
   automation?: AutomationReport;
+  /** Quando o site foi lido pela última vez (ISO); null se nunca. Ausente em relatórios antigos. */
+  siteReadAt?: string | null;
 }
 
 const DIMENSION_META: Record<DimensionKey, { label: string; weight: number }> = {
@@ -120,12 +123,6 @@ const VALUE: Record<CheckStatus, number | null> = {
 const FREE_BUILDERS =
   /(wixsite\.com|wordpress\.com|blogspot\.com|weebly\.com|webnode\.|negocio\.site|business\.site|site123\.me|yolasite\.com|sites\.google\.com|carrd\.co|notion\.site)$/i;
 
-const RETAIL =
-  /(loja|moda|roupa|cal[çc]ado|joia|jóia|m[óo]vel|m[óo]veis|eletro|cosm[ée]tic|perfum|livraria|papelaria|presente|brinquedo|pet ?shop|farm[áa]cia|suplemento|mercado|comércio|comercio)/i;
-
-const BOOKING =
-  /(odont|dentist|cl[íi]nica|m[ée]dic|psic|fisio|nutri|est[ée]tica|beleza|sal[ãa]o|barbear|spa|advog|veterin|restaurante|academia|studio|est[úu]dio|consult[óo]rio)/i;
-
 interface Input {
   company: Company;
   /** Canais já consolidados (um por tipo é suficiente). */
@@ -135,6 +132,10 @@ interface Input {
   reviews?: VisualReview[];
   now?: Date;
 }
+
+/** "2026-07-13T10:00:00Z" -> "13/07/2026" (a data é a gravada, sem depender do fuso do computador). */
+const fmtDate = (iso: string | null | undefined) =>
+  iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10).split("-").reverse().join("/") : null;
 
 const check = (
   id: string,
@@ -228,9 +229,13 @@ export function assessPresence(input: Input): PresenceReport {
 
   if (hasSite) {
     const crawled = !!facts;
-    const offline = !!facts && (!!facts.error || (facts.httpStatus ?? 200) >= 400);
-    const ok = crawled && !offline;
+    // Recusa do servidor (403/429…) é leitura bloqueada, não site fora do ar: só abrir no navegador diz.
+    const blocked = !!facts && !!facts.blocked;
+    const offline = !!facts && !blocked && (!!facts.error || (facts.httpStatus ?? 200) >= 400);
+    const ok = crawled && !offline && !blocked;
     const unknown = (what: string) => `Não medido: ${what}.`;
+    const scripted = ok && !!facts!.renderedByScript;
+    const needsScripts = unknown("a página carrega o conteúdo por JavaScript e esta leitura não executa scripts");
 
     checks.push(
       check(
@@ -248,12 +253,14 @@ export function assessPresence(input: Input): PresenceReport {
         "site.online",
         "SITE",
         "Site no ar",
-        !crawled ? "UNKNOWN" : offline ? "FAIL" : "OK",
+        !crawled || blocked ? "UNKNOWN" : offline ? "FAIL" : "OK",
         !crawled
           ? unknown("o site ainda não foi lido (rode o enriquecimento)")
-          : offline
-            ? `O site não abriu (${facts!.error ?? `HTTP ${facts!.httpStatus}`}).`
-            : "Abre normalmente.",
+          : blocked
+            ? `O site recusou a leitura automática (HTTP ${facts!.httpStatus}); ele pode estar no ar normalmente. Abra no navegador para conferir.`
+            : offline
+              ? `O site não abriu na leitura automática (${facts!.error ?? `HTTP ${facts!.httpStatus}`}); confira no navegador.`
+              : "Abre normalmente.",
         5,
         "SITE_LOJA",
       ),
@@ -263,34 +270,42 @@ export function assessPresence(input: Input): PresenceReport {
       const f = facts!;
       const secure = f.https;
       const tracked = f.technologies.some((t) => /Analytics|Pixel/i.test(t));
+      const gtmOnly = !tracked && (f.hasTagManager || f.technologies.includes("Google Tag Manager"));
 
       checks.push(
         check("site.https", "SITE", "Cadeado de segurança (HTTPS)", secure ? "OK" : "FAIL",
           secure ? "Usa HTTPS." : "Sem HTTPS: navegadores avisam que o site não é seguro.", 4, "SITE_LOJA"),
         check("site.mobile", "SITE", "Funciona no celular", f.hasViewport ? "OK" : "FAIL",
           f.hasViewport ? "Declara layout para celular." : "Sem sinal de layout para celular.", 4, "SITE_LOJA"),
-        check("site.speed", "SITE", "Resposta do servidor",
+        check("site.speed", "SITE", "Tempo até o site responder",
           f.loadMs == null ? "UNKNOWN" : f.loadMs < 1500 ? "OK" : f.loadMs < 3500 ? "WARN" : "FAIL",
           f.loadMs == null
             ? unknown("tempo de resposta (leitura antiga)")
-            : `A página inicial respondeu em ${(f.loadMs / 1000).toFixed(1)} s (mede só o servidor, não o carregamento completo).`,
+            : `A página inicial começou a responder em ${(f.loadMs / 1000).toFixed(1)} s, medido do computador de quem leu (inclui a internet dele) e não o carregamento completo${fmtDate(f.fetchedAt) ? `; leitura de ${fmtDate(f.fetchedAt)}` : ""}.`,
           3, "SITE_LOJA"),
         check("site.seo", "SITE", "Título e descrição (aparece no Google)",
           f.title && f.description ? "OK" : f.title || f.description ? "WARN" : "FAIL",
           [f.title ? "título" : "sem título", f.description ? "descrição" : "sem descrição"].join(" · "),
           2, "SITE_LOJA"),
-        check("site.cta", "SITE", "Botão de ação claro", f.ctas.length > 0 ? "OK" : "FAIL",
-          f.ctas.length > 0 ? `Encontrado: “${f.ctas[0]}”.` : "Nenhum botão como “agendar” ou “pedir orçamento”.", 4, "LANDING_PAGE"),
-        check("site.whatsapp", "SITE", "Botão de WhatsApp", f.whatsappLinks.length > 0 ? "OK" : "FAIL",
-          f.whatsappLinks.length > 0 ? "Tem link de WhatsApp." : "Sem botão de WhatsApp no site.", 3, "SISTEMA_AUTOMACAO"),
-        check("site.form", "SITE", "Formulário de contato", f.formsCount > 0 ? "OK" : "WARN",
-          f.formsCount > 0 ? "Tem formulário." : "Sem formulário de contato.", 2, "LANDING_PAGE"),
+        check("site.cta", "SITE", "Botão de ação claro",
+          f.ctas.length > 0 ? "OK" : scripted ? "UNKNOWN" : "FAIL",
+          f.ctas.length > 0 ? `Encontrado: “${f.ctas[0]}”.` : scripted ? needsScripts : "Não encontramos botão de ação (agendar, orçamento, contato) na página inicial.", 4, "LANDING_PAGE"),
+        check("site.whatsapp", "SITE", "Link de WhatsApp",
+          f.whatsappLinks.length > 0 ? "OK" : scripted ? "UNKNOWN" : "FAIL",
+          f.whatsappLinks.length > 0 ? "Tem link de WhatsApp com número." : scripted ? needsScripts : "Não encontramos link de WhatsApp com número na página inicial (um botão carregado por JavaScript não aparece aqui).", 3, "SISTEMA_AUTOMACAO"),
+        check("site.form", "SITE", "Formulário de contato",
+          f.formsCount > 0 ? "OK" : scripted ? "UNKNOWN" : "WARN",
+          f.formsCount > 0 ? "Tem formulário." : scripted ? needsScripts : "Não encontramos formulário na página inicial.", 2, "LANDING_PAGE"),
         check("site.fresh", "SITE", "Site atualizado",
           f.copyrightYear == null ? "UNKNOWN" : f.copyrightYear >= year - 1 ? "OK" : f.copyrightYear >= year - 3 ? "WARN" : "FAIL",
           f.copyrightYear == null ? unknown("sem ano no rodapé") : `Rodapé indica ${f.copyrightYear}.`,
           2, "SITE_LOJA"),
-        check("site.tracking", "SITE", "Mede visitas e anúncios", tracked ? "OK" : "WARN",
-          tracked ? "Google Analytics ou Pixel encontrado." : "Não encontrado no código (pode estar em ferramenta externa).", 2, "LANDING_PAGE"),
+        check("site.tracking", "SITE", "Mede visitas e anúncios", tracked ? "OK" : gtmOnly ? "UNKNOWN" : "WARN",
+          tracked
+            ? "Google Analytics ou Pixel encontrado."
+            : gtmOnly
+              ? unknown("o site usa Google Tag Manager, que pode carregar Analytics ou Pixel sem aparecer aqui")
+              : "Não encontrado no código da página inicial (pode estar em ferramenta externa).", 2, "LANDING_PAGE"),
         check("site.lgpd", "SITE", "Política de privacidade (LGPD)",
           f.hasPrivacyLink === undefined ? "UNKNOWN" : f.hasPrivacyLink ? "OK" : "WARN",
           f.hasPrivacyLink === undefined ? unknown("leitura antiga") : f.hasPrivacyLink ? "Link encontrado." : "Sem link de privacidade.", 1, "SITE_LOJA"),
@@ -330,7 +345,7 @@ export function assessPresence(input: Input): PresenceReport {
       checks.push(
         check("site.psi", "SITE", "Desempenho no celular (teste do Google)",
           psi.performance >= 90 ? "OK" : psi.performance >= 50 ? "WARN" : "FAIL",
-          `Nota ${psi.performance}/100 no Google PageSpeed (celular)${extra.length ? `; ${extra.join(" · ")}` : ""}.`,
+          `Nota ${psi.performance}/100 no Google PageSpeed (celular)${extra.length ? `; ${extra.join(" · ")}` : ""}${fmtDate(psi.measuredAt) ? `; medido em ${fmtDate(psi.measuredAt)}` : ""}.`,
           4, "SITE_LOJA"),
       );
     }
@@ -393,7 +408,7 @@ export function assessPresence(input: Input): PresenceReport {
           `${VISUAL_TARGET_LABEL[target]}: ${item.label}`,
           answer ? answer.status : "UNKNOWN",
           answer
-            ? `${item.hints[answer.status]}${answer.note ? ` — ${answer.note}` : ""}`
+            ? `${item.hints[answer.status]}${answer.note ? ` — ${answer.note}` : ""} (${review?.source === "AI_ASSISTED" ? "IA sugeriu, você conferiu" : "sua resposta"}${fmtDate(review?.reviewedAt) ? `, ${fmtDate(review?.reviewedAt)}` : ""})`
             : "Não avaliado na revisão.",
           item.weight, item.service),
       );
@@ -402,7 +417,15 @@ export function assessPresence(input: Input): PresenceReport {
 
   checks.push(
     check("contact.whatsapp", "CONTACT", "WhatsApp", !wa ? "FAIL" : probable ? "WARN" : "OK",
-      !wa ? "Nenhum WhatsApp encontrado." : probable ? "Celular do Google, ainda não confirmado como WhatsApp." : "WhatsApp confirmado.",
+      !wa
+        ? "Nenhum WhatsApp encontrado."
+        : probable
+          ? "Celular do Google, ainda não confirmado como WhatsApp."
+          : wa.label?.includes("aprovado por você")
+            ? "WhatsApp encontrado pela busca com IA e aprovado por você (a página citada mostra o número)."
+            : wa.label?.includes("site")
+              ? "WhatsApp com link no site."
+              : "WhatsApp encontrado.",
       5, "SISTEMA_AUTOMACAO"),
     check("contact.phone", "CONTACT", "Telefone", has("PHONE") || !!company.phone ? "OK" : "FAIL",
       has("PHONE") || company.phone ? "Telefone disponível." : "Nenhum telefone encontrado.", 3),
@@ -411,21 +434,33 @@ export function assessPresence(input: Input): PresenceReport {
   );
 
   /* ---------- Conversão e vendas ---------- */
-  const text = `${company.segment ?? ""} ${company.category ?? ""}`;
-
+  
   if (facts && !facts.error) {
-    if (BOOKING.test(text)) {
+    const scriptedPage = !!facts.renderedByScript;
+    const needsScripts = "Não medido: a página carrega o conteúdo por JavaScript e esta leitura não executa scripts.";
+
+    if (segmentIs("BOOKING", company)) {
       checks.push(
-        check("conv.booking", "CONVERSION", "Agendamento online", facts.hasBooking ? "OK" : "WARN",
-          facts.hasBooking ? "O site oferece agendamento." : "Não há agendamento online: o cliente precisa chamar para marcar.",
+        check("conv.booking", "CONVERSION", "Agendamento online",
+          facts.hasBooking ? "OK" : scriptedPage ? "UNKNOWN" : "WARN",
+          facts.hasBooking
+            ? "Há link ou ferramenta de agendamento online no site."
+            : scriptedPage
+              ? needsScripts
+              : "Não encontramos agendamento online na página inicial (a empresa pode agendar por outro canal).",
           5, "SISTEMA_AUTOMACAO"),
       );
     }
 
-    if (RETAIL.test(text)) {
+    if (segmentIs("RETAIL", company)) {
       checks.push(
-        check("conv.shop", "CONVERSION", "Vende pela internet", facts.sellsOnline ? "OK" : "WARN",
-          facts.sellsOnline ? "Há sinais de loja virtual." : "Sem sinais de loja virtual no site.",
+        check("conv.shop", "CONVERSION", "Vende pela internet",
+          facts.sellsOnline ? "OK" : scriptedPage ? "UNKNOWN" : "WARN",
+          facts.sellsOnline
+            ? "Há plataforma de loja ou carrinho no site."
+            : scriptedPage
+              ? needsScripts
+              : "Não encontramos loja virtual na página inicial.",
           5, "SITE_LOJA"),
       );
     }
@@ -469,6 +504,7 @@ export function assessPresence(input: Input): PresenceReport {
   const confidence = Math.max(0, Math.min(1, (measured / allWeight) * (siteUnread ? 0.5 : 1)));
 
   const noPresence = !hasSite && socials.length === 0;
+  // Sem ler o site, só Google e contatos foram medidos: a nota é parcial e não pode virar "avançada".
 
   const score = rawScore;
 
@@ -481,7 +517,7 @@ export function assessPresence(input: Input): PresenceReport {
     ? "NONE"
     : score === null || score < LEVEL_THRESHOLDS.BASIC
       ? "BASIC"
-      : score < LEVEL_THRESHOLDS.INTERMEDIATE || dated.length > 0
+      : score < LEVEL_THRESHOLDS.INTERMEDIATE || dated.length > 0 || siteUnread
         ? "INTERMEDIATE"
         : "ADVANCED";
 
@@ -511,7 +547,8 @@ export function assessPresence(input: Input): PresenceReport {
   }
 
   // "Hora de vender" só com lacuna medida ou conferida; hipótese de automação sozinha não basta.
-  const sellable = byService.size > 0;
+  // Só lacuna que pesa de verdade (problema, ou aviso de peso 3+) justifica "hora de vender".
+  const sellable = gaps.some((g) => g.service && (g.status === "FAIL" || g.weight >= 3));
 
   // Automação: cada lacuna entra com o que foi encontrado e, quando só "não encontrado", marcada "a confirmar".
   const automation = assessAutomation({ company, channels, facts, reviews: visualReviews });
@@ -533,9 +570,11 @@ export function assessPresence(input: Input): PresenceReport {
 
   if (siteUnread) {
     blockers.push(
-      facts?.error
-        ? `O site não abriu (${facts.error}): confirme o endereço antes de abordar.`
-        : "O site ainda não foi lido: rode o enriquecimento com a leitura do site.",
+      facts?.blocked
+        ? `O site recusou a leitura automática (HTTP ${facts.httpStatus}): abra no navegador para conferir antes de abordar.`
+        : facts?.error
+          ? `O site não abriu na leitura automática (${facts.error}): confira no navegador e confirme o endereço antes de abordar.`
+          : "O site ainda não foi lido: rode o enriquecimento com a leitura do site.",
     );
   }
 
@@ -546,19 +585,32 @@ export function assessPresence(input: Input): PresenceReport {
   const moment: SaleMoment =
     blockers.length > 0 && !noPresence
       ? "NEEDS_DATA"
-      : (sellable && gaps.length > 0) || automationMissing.some((a) => a.state === "CONFIRMED_GAP")
+      : sellable || automationMissing.some((a) => a.state === "CONFIRMED_GAP")
         ? "READY"
         : "NO_GAP";
 
   // A frase só descreve o que foi medido: nota, lacunas e sinais de imagem defasada. Sem adjetivo solto.
   const topGaps = gaps.slice(0, 3).map((g) => g.label);
 
+  const DATED_PHRASE: Record<string, string> = {
+    "site.legacy": "código do site antigo",
+    "site.fresh": "rodapé do site com ano antigo",
+    "site.psi": "site lento no celular (teste do Google)",
+    "visual.site.design": "aparência do site datada (sua revisão)",
+    "visual.instagram.banners": "Instagram sem banners (sua revisão)",
+  };
+
+  const partial = [
+    siteUnread ? "o site ainda não foi lido" : null,
+    pending.length > 0 ? `falta a revisão visual de ${pending.map((p) => p.replace("Revisão visual: ", "")).join(", ")}` : null,
+  ].filter(Boolean);
+
   const position = noPresence
     ? "Sem site próprio nem redes sociais encontrados: online, aparece apenas no Google Maps (até onde conseguimos verificar)."
     : [
-        `${LEVEL_LABEL[level]}: ${score === null ? "nota ainda não calculada" : `nota ${score}/100`}.`,
+        `${LEVEL_LABEL[level]}: ${score === null ? "nota ainda não calculada" : `nota ${score}/100`}${partial.length > 0 ? ` (avaliação parcial: ${partial.join("; ")})` : ""}.`,
         dated.length > 0 && level !== "BASIC"
-          ? `O que foi medido indica imagem defasada (${dated.map((d) => d.label.toLowerCase()).join("; ")}).`
+          ? `O que foi medido indica imagem defasada (${dated.map((d) => DATED_PHRASE[d.id] ?? d.label.toLowerCase()).join("; ")}).`
           : null,
         topGaps.length > 0
           ? `Principais lacunas medidas: ${topGaps.join("; ")}.`
@@ -585,5 +637,6 @@ export function assessPresence(input: Input): PresenceReport {
     ],
     pending,
     automation,
+    siteReadAt: facts?.fetchedAt ?? null,
   };
 }

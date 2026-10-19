@@ -96,11 +96,14 @@ function deriveCoreSignals(
 
   if (!facts) return signals;
 
+  // O servidor recusou a leitura automática (403/429…): não sabemos se o site está no ar.
+  if (facts.blocked) return signals;
+
   if (facts.error || (facts.httpStatus ?? 200) >= 400) {
     signals.push({
       type: "BROKEN_LINK",
       value: facts.error,
-      evidence: `O site ${facts.url} não carregou (${facts.error ?? facts.httpStatus}).`,
+      evidence: `O site ${facts.url} não abriu na leitura automática (${facts.error ?? facts.httpStatus})${facts.httpStatus === null ? ", mesmo após nova tentativa" : ""}.`,
       source: "WEBSITE",
       confidence: 0.7,
     });
@@ -128,7 +131,10 @@ function deriveCoreSignals(
     });
   }
 
-  if (facts.whatsappLinks.length === 0) {
+  // Página montada por JavaScript: esta leitura não vê botões nem formulários, então não conclui nada sobre eles.
+  const scripted = !!facts.renderedByScript;
+
+  if (!scripted && facts.whatsappLinks.length === 0) {
     signals.push({
       type: "NO_WHATSAPP",
       value: null,
@@ -138,7 +144,7 @@ function deriveCoreSignals(
     });
   }
 
-  if (facts.ctas.length === 0) {
+  if (!scripted && facts.ctas.length === 0) {
     signals.push({
       type: "NO_CLEAR_CTA",
       value: null,
@@ -148,7 +154,7 @@ function deriveCoreSignals(
     });
   }
 
-  if (facts.formsCount === 0) {
+  if (!scripted && facts.formsCount === 0) {
     signals.push({
       type: "NO_FORM",
       value: null,
@@ -172,6 +178,7 @@ function deriveCoreSignals(
   }
 
   if (
+    !scripted &&
     facts.ctas.length === 0 &&
     facts.formsCount === 0 &&
     facts.whatsappLinks.length === 0

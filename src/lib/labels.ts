@@ -74,7 +74,7 @@ export const SIGNAL_LABEL: Record<string, string> = {
   NO_CLEAR_CTA: "Sem botão de ação claro",
   NO_FORM: "Sem formulário de contato",
   OUTDATED_COPYRIGHT: "Site desatualizado",
-  LOW_REVIEWS: "Poucas avaliações",
+  LOW_REVIEWS: "Avaliações fracas no Google (poucas ou nota baixa)",
   BROKEN_LINK: "Site fora do ar",
   WEAK_CONVERSION_PATH: "Caminho até o contato fraco",
   NO_MOBILE_SIGNAL: "Pode não funcionar bem no celular",

@@ -12,12 +12,17 @@ import type { WebsiteFacts } from "./website.facts";
 
 const MAX_HTML_BYTES = 1_500_000;
 const TIMEOUT_MS = 15_000;
+const RETRY_DELAY_MS = 1_500;
+
+// Navegador comum: muitos sites recusam User-Agent de robô e parecem "fora do ar" sem estar.
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
 function withProtocol(url: string): string {
   return /^https?:\/\//i.test(url) ? url : `https://${url}`;
 }
 
-async function fetchHtml(
+async function fetchHtmlOnce(
   url: string,
 ): Promise<{ html: string; finalUrl: string; status: number; ms: number } | { error: string; status: number | null; finalUrl: string | null }> {
   const controller = new AbortController();
@@ -27,8 +32,11 @@ async function fetchHtml(
   try {
     const response = await httpFetch(url, {
       signal: controller.signal,
-      headers: { "User-Agent": "CreavaSalesEngine/0.1" },
+      headers: { "User-Agent": BROWSER_UA, "Accept-Language": "pt-BR,pt;q=0.9" },
     });
+
+    // Tempo até o servidor começar a responder, medido ANTES de gravar uso ou baixar o corpo.
+    const responseMs = Date.now() - started;
 
     await recordApiUsage({
       provider: "WEBSITE",
@@ -47,7 +55,7 @@ async function fetchHtml(
       html,
       finalUrl,
       status: response.status,
-      ms: Date.now() - started,
+      ms: responseMs,
     };
   } catch (err) {
     return {
@@ -58,6 +66,29 @@ async function fetchHtml(
   } finally {
     clearTimeout(timer);
   }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Uma falha de REDE (sem resposta do servidor) é tentada de novo uma vez e, se o endereço
+ * era https, também em http. Resposta HTTP de erro não é repetida: ela é a resposta do site.
+ */
+async function fetchHtml(url: string) {
+  let result = await fetchHtmlOnce(url);
+
+  if ("error" in result && result.status === null) {
+    await sleep(RETRY_DELAY_MS);
+    result = await fetchHtmlOnce(url);
+
+    if ("error" in result && result.status === null && url.startsWith("https://")) {
+      const plain = await fetchHtmlOnce(`http://${url.slice("https://".length)}`);
+
+      if (!("error" in plain)) result = plain;
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -76,6 +107,7 @@ export async function crawlWebsite(
     return {
       ...failedWebsiteFacts(url, home.error, home.status),
       finalUrl: home.finalUrl,
+      fetchedAt: new Date().toISOString(),
     };
   }
 
@@ -86,6 +118,7 @@ export async function crawlWebsite(
       httpStatus: home.status,
     }),
     loadMs: home.ms,
+    fetchedAt: new Date().toISOString(),
   };
 
   if (facts.contactPageUrl && facts.contactPageUrl !== home.finalUrl) {

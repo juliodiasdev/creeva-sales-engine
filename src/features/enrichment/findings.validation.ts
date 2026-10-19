@@ -172,18 +172,21 @@ export function verifyAgainstPage(
   const text = stripAccents(page.text.toLowerCase());
   const digits = page.text.replace(/\D/g, "");
 
+  // O dado só vale se a página fala DESTA empresa: um número ou perfil numa página de outra
+  // empresa (ou de um diretório com muitas) não prova que pertence a ela.
+  const tokens = nameTokens(companyName);
+  const mentionsName = tokens.length === 0 || tokens.filter((t) => text.includes(t)).length >= Math.ceil(tokens.length / 2);
+
   switch (finding.field) {
     case "PHONE":
     case "WHATSAPP":
       return (
-        (finding.value.length >= 8 && digits.includes(finding.value.slice(-8))) ||
-        html.includes(finding.value)
+        mentionsName &&
+        ((finding.value.length >= 8 && digits.includes(finding.value.slice(-8))) || html.includes(finding.value))
       );
     case "EMAIL":
-      return html.includes(finding.value);
+      return mentionsName && html.includes(finding.value);
     case "WEBSITE": {
-      const tokens = nameTokens(companyName);
-      const mentionsName = tokens.length === 0 || tokens.filter((t) => text.includes(t)).length >= Math.ceil(tokens.length / 2);
       const sourceHost = normalizeDomain(finding.sourceUrl);
 
       // A página É o site: precisa falar da empresa. Se for um diretório: precisa citar o domínio.
@@ -192,7 +195,12 @@ export function verifyAgainstPage(
     default: {
       const handle = finding.value.split("/").pop()!.replace(/^@/, "");
 
-      return handle.length >= 3 && html.includes(handle);
+      // O perfil precisa aparecer como ENDEREÇO da rede (não só como palavra solta) e a página fala da empresa.
+      return (
+        handle.length >= 4 &&
+        mentionsName &&
+        new RegExp(`(instagram|facebook|fb|linkedin|youtube|tiktok)\\.com/(?:company/|in/|@)?${handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(html)
+      );
     }
   }
 }

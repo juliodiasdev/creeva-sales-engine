@@ -29,6 +29,7 @@ import {
   restoreContact,
 } from "./conversation.service";
 import { approveDraft, draftReply } from "./agent.service";
+import { loadCallDossier, saveBottleneckFeedback } from "../daily/call.service";
 import { getLearningSummary } from "./learning.service";
 
 const plan = (bottlenecks: unknown) => ({
@@ -163,6 +164,35 @@ describe("agente de conversa", () => {
 
   const claude = (json: unknown) => vi.fn().mockResolvedValue({ json, model: "claude-x" });
   const good = { message: "Obrigado pelo retorno! Posso te mostrar como resolver isso?", intent: "BOOK_MEETING", handoff_reason: null, evidence_used: ["NO_HTTPS"] };
+
+  it("o briefing separa fatos de interpretação da IA e deixa de fora gargalo que o vendedor marcou como errado", async () => {
+    await planCompanyWithAi(companyId, vi.fn().mockResolvedValue({
+      json: plan([
+        { title: "Site sem cadeado", evidence: ["NO_HTTPS"], service_key: "SITE_LOJA", impact: "i", confidence: 0.8, question: "Há certificado?" },
+        { title: "Sem botão de ação", evidence: ["NO_CLEAR_CTA"], service_key: "LANDING_PAGE", impact: "i", confidence: 0.8 },
+      ]),
+      model: "m",
+    }));
+
+    const dossier = await loadCallDossier(companyId);
+    await saveBottleneckFeedback(companyId, dossier.bottlenecks.find((b) => b.title === "Sem botão de ação")!, "WRONG");
+    await saveBottleneckFeedback(companyId, dossier.bottlenecks.find((b) => b.title === "Site sem cadeado")!, "CONFIRMED");
+
+    await recordIncomingMessage(companyId, "Oi, como funciona?");
+
+    const chat = claude(good);
+    await draftReply(companyId, {}, chat);
+
+    const [system, turns] = chat.mock.calls[0];
+    const briefing = JSON.parse((turns[0].content as string).split("BRIEFING (dados reais):\n")[1].split("\n\nHISTÓRICO")[0]);
+
+    expect(briefing.gargalos.map((g: { gargalo: string }) => g.gargalo)).toEqual(["Site sem cadeado"]);
+    expect(briefing.gargalos[0]).toMatchObject({ pergunta: "Há certificado?", confirmado_pelo_vendedor: true });
+    expect(briefing.analise_da_ia_nao_confirmada).toHaveProperty("resumo");
+    expect(briefing).not.toHaveProperty("resumo");
+    expect(system).toMatch(/HIPÓTESE/);
+    expect(system).toMatch(/Nunca diga que viu, visitou/);
+  });
 
   it("só responde a quem escreveu e usa histórico + diagnóstico", async () => {
     await withBriefing();

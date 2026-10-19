@@ -71,7 +71,7 @@ export function matchServices(input: {
   if (has("NO_MOBILE_SIGNAL")) add("SITE_LOJA", 3, evidence("NO_MOBILE_SIGNAL"), "NO_MOBILE_SIGNAL");
   if (has("OUTDATED_COPYRIGHT")) {
     add("SITE_LOJA", 2, evidence("OUTDATED_COPYRIGHT"), "OUTDATED_COPYRIGHT");
-    add("SUPORTE", 3, "Site sem manutenção aparente: " + evidence("OUTDATED_COPYRIGHT"), "OUTDATED_COPYRIGHT");
+    add("SUPORTE", 3, "Rodapé do site com ano antigo: " + evidence("OUTDATED_COPYRIGHT"), "OUTDATED_COPYRIGHT");
   }
 
   // Site antigo ou lento
@@ -95,7 +95,7 @@ export function matchServices(input: {
   if (
     facts?.technologies.some((t) => ["Google Analytics", "Meta Pixel"].includes(t))
   ) {
-    add("LANDING_PAGE", 3, "Já usa ferramentas de mensuração/anúncios: landing pages aumentam a conversão do tráfego");
+    add("LANDING_PAGE", 3, "O site carrega ferramentas de mensuração ou anúncios (Analytics/Pixel)");
   }
 
   // Sistemas e automações

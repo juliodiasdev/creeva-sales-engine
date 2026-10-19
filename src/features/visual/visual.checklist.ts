@@ -30,6 +30,8 @@ export interface ChecklistItem {
   weight: number;
   /** Serviço da Creava que resolve a lacuna. */
   service: ServiceKey;
+  /** false = um print não mostra isso: só o vendedor responde (a IA nunca julga). */
+  visibleInPrint?: boolean;
 }
 
 export const VISUAL_CHECKLIST: Record<VisualTarget, ChecklistItem[]> = {
@@ -173,7 +175,8 @@ export const VISUAL_CHECKLIST: Record<VisualTarget, ChecklistItem[]> = {
     {
       id: "autoreply",
       label: "Mensagens automáticas",
-      question: "Tem mensagem de saudação, de ausência ou respostas rápidas?",
+      question:
+        "Tem mensagem de saudação, de ausência ou respostas rápidas? (Print do perfil não mostra: só dá para saber mandando uma mensagem de outro número ou abrindo o app WhatsApp Business.)",
       hints: {
         OK: "Saudação e/ou respostas rápidas configuradas",
         WARN: "Só uma delas",
@@ -181,6 +184,7 @@ export const VISUAL_CHECKLIST: Record<VisualTarget, ChecklistItem[]> = {
       },
       weight: 3,
       service: "SISTEMA_AUTOMACAO",
+      visibleInPrint: false,
     },
   ],
 

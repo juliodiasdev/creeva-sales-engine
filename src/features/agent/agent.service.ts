@@ -1,7 +1,8 @@
 import { createActivityRepository } from "../activities/activity.repository";
 import { claudeChatJson } from "../ai/anthropic.client";
 import type { ClaudeChatJson } from "../ai/anthropic.client";
-import { getLatestAnalysis, parseBottlenecks } from "../ai/ai.service";
+import { currentBottlenecks, getLatestAnalysis } from "../ai/ai.service";
+import { listBottleneckFeedback } from "../daily/call.service";
 import { getCompanyRepository } from "../companies/company.repository";
 import {
   isCompanySuppressed,
@@ -36,7 +37,9 @@ const HISTORY_LIMIT = 20;
 const SYSTEM = (seller: string, agency: string) => `Você escreve rascunhos de mensagens de WhatsApp em nome ${seller ? `de ${seller}, ` : "do vendedor "}da ${agency}, uma agência que atua com landing pages, sites e lojas virtuais, softwares e aplicativos, sistemas e automações e suporte contínuo. Você conversa com donos e gestores de empresas locais. O vendedor humano revisa e envia cada mensagem.
 Regras obrigatórias:
 - Use SOMENTE os dados do briefing e do histórico. Nunca invente fatos, números, resultados, clientes, preços, prazos ou promessas.
-- Só aponte um problema da empresa se ele estiver nos "gargalos" do briefing (todos têm evidência real).
+- Só aponte um problema da empresa se ele estiver nos "gargalos" do briefing. Cada gargalo cita sinais reais, mas um gargalo sobre ausência ("não encontrado") é HIPÓTESE: confirme perguntando (use "pergunta"), nunca afirme que a empresa "não tem" algo.
+- "analise_da_ia_nao_confirmada" (resumo, oportunidade, ângulo) é interpretação de uma IA: nunca a apresente como fato sobre a empresa.
+- Nunca diga que viu, visitou, acompanha ou conhece a empresa, o site ou o Instagram: só o que está no briefing. Se perguntarem sobre a própria agência (clientes, tempo de mercado, casos, equipe), não invente: diga que o vendedor responde e proponha uma conversa (intent HANDOFF se não houver dado).
 - Nunca informe preço. Se perguntarem valor, diga que depende do escopo e proponha uma conversa rápida (intent BOOK_MEETING).
 - Mensagem curta (até 500 caracteres), tom humano e respeitoso, sem pressão, uma pergunta por vez, sem links.
 - Se a pessoa pedir para parar, demonstrar irritação, fizer pergunta jurídica, técnica ou de preço que os dados não respondem, ou pedir para falar com um humano: intent HANDOFF, com "handoff_reason", e uma mensagem breve e educada.
@@ -232,6 +235,7 @@ async function draftReplyUnlocked(
 
   const serviceName = new Map(services.map((s) => [s.key, s.name]));
   const examples = await getWinningExamples(companyId);
+  const feedback = await listBottleneckFeedback(companyId);
 
   const briefing = {
     empresa: {
@@ -241,18 +245,22 @@ async function draftReplyUnlocked(
       avaliacao_google: company.rating,
       qtd_avaliacoes: company.reviews_count,
     },
-    resumo: analysis.summary,
-    oportunidade: analysis.opportunity,
-    angulo_sugerido: analysis.outreach_angle,
-    // Gargalos cuja evidência já não existe nos sinais atuais ficam de fora.
-    gargalos: parseBottlenecks(analysis)
-      .filter((b) => b.evidence.every((e) => signals.some((sg) => sg.type === e)))
+    analise_da_ia_nao_confirmada: {
+      resumo: analysis.summary,
+      oportunidade: analysis.opportunity,
+      angulo_sugerido: analysis.outreach_angle,
+    },
+    // Fora do briefing: gargalo cuja evidência já não existe e gargalo que o vendedor marcou como errado.
+    gargalos: currentBottlenecks(analysis, signals.map((sg) => sg.type))
+      .filter((b) => feedback.get(b.title) !== "WRONG")
       .map((b) => ({
-      gargalo: b.title,
-      evidencias: b.evidence,
-      servico: serviceName.get(b.service_key) ?? b.service_key,
-      impacto: b.impact,
-    })),
+        gargalo: b.title,
+        evidencias: b.evidence,
+        servico: serviceName.get(b.service_key) ?? b.service_key,
+        impacto: b.impact,
+        pergunta: b.question ?? null,
+        confirmado_pelo_vendedor: feedback.get(b.title) === "CONFIRMED",
+      })),
     tipos_de_sinais_validos: signals.map((s) => s.type),
     exemplos_de_primeira_mensagem_que_geraram_resposta: examples,
   };

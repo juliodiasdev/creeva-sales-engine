@@ -1,4 +1,4 @@
-import { getLatestAnalysis, parseBottlenecks } from "../ai/ai.service";
+import { currentBottlenecks, getLatestAnalysis } from "../ai/ai.service";
 import { getCompanyRepository } from "../companies/company.repository";
 import type { Company } from "../companies/company.types";
 import {
@@ -304,7 +304,7 @@ export async function loadImprovements(companyId: number): Promise<Improvement[]
     origin: s.source === "VISUAL_REVIEW" ? "Revisão visual" : "Análise do site",
   }));
 
-  const fromAi: Improvement[] = parseBottlenecks(analysis).map((b) => ({
+  const fromAi: Improvement[] = currentBottlenecks(analysis, signals.map((s) => s.type)).map((b) => ({
     kind: "NEGÓCIO",
     title: b.title,
     evidence: b.evidence.map((e) => SIGNAL_LABEL[e] ?? e).join(", "),

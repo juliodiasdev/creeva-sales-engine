@@ -161,9 +161,10 @@ export async function loadListsWithStats(): Promise<ListWithStats[]> {
       list,
       stats,
       next: nextStep(stats),
+      // Só quem ainda não foi abordado e não está descartado: quem já está em abordagem não "está na hora".
       readyToSell: members.filter(
         (m) =>
-          m.lead_status !== "DISQUALIFIED" &&
+          ["DISCOVERED", "ENRICHING", "ENRICHED", "QUALIFIED"].includes(m.lead_status) &&
           presence.get(Number(m.id))?.moment === "READY",
       ).length,
     };

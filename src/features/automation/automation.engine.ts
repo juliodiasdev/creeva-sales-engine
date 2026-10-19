@@ -3,6 +3,7 @@ import type { DetectedTool, ToolCategory, WebsiteFacts } from "../enrichment/web
 import type { ServiceKey } from "../services/services.service";
 import type { VisualReview } from "../visual/visual.checklist";
 import { isGenericHost } from "../../lib/normalize";
+import { segmentIs } from "../../lib/segment";
 
 /**
  * POTENCIAL DE AUTOMAÇÃO de uma empresa.
@@ -71,10 +72,11 @@ export interface AutomationArea {
 
 export type AutomationLevel = "HIGH" | "MEDIUM" | "LOW" | "UNDEFINED";
 
+/** O potencial vem de "não encontrado" (hipótese) e de respostas suas: por isso todo nível pede confirmação. */
 export const AUTOMATION_LEVEL_LABEL: Record<AutomationLevel, string> = {
-  HIGH: "Alto potencial de automação",
-  MEDIUM: "Médio potencial de automação",
-  LOW: "Baixo potencial de automação",
+  HIGH: "Potencial de automação alto (a confirmar)",
+  MEDIUM: "Potencial de automação médio (a confirmar)",
+  LOW: "Potencial de automação baixo (a confirmar)",
   UNDEFINED: "Potencial ainda não medido",
 };
 
@@ -96,18 +98,6 @@ interface Input {
   reviews?: VisualReview[];
 }
 
-const BOOKING_SEGMENT =
-  /(odont|dentist|cl[íi]nica|m[ée]dic|psic|fisio|nutri|est[ée]tica|beleza|sal[ãa]o|barbear|spa|advog|veterin|academia|studio|est[úu]dio|consult[óo]rio|manicure|massagem|personal|pilates)/i;
-
-const RETAIL_SEGMENT =
-  /(loja|moda|roupa|cal[çc]ado|joia|jóia|m[óo]vel|m[óo]veis|eletro|cosm[ée]tic|perfum|livraria|papelaria|presente|brinquedo|pet ?shop|farm[áa]cia|suplemento|mercado|com[ée]rcio|decora[çc]|autope[çc]|ótica|otica)/i;
-
-const FOOD_SEGMENT =
-  /(restaurante|lanchonete|pizzaria|hamburguer|padaria|confeitaria|doceria|a[çc]ougue|sorveteria|cafeteria|marmit|delivery|comida|a[çc]a[íi]|churrascaria|bar e)/i;
-
-const RECURRING_SEGMENT =
-  /(academia|escola|curso|idioma|col[ée]gio|condom[ií]nio|assinatura|mensalidade|personal|pilates|crossfit|nata[çc][ãa]o|dan[çc]a|creche|faculdade|escolinha|mensal)/i;
-
 const tools = (facts: WebsiteFacts | null, category: ToolCategory): DetectedTool[] =>
   (facts?.tools ?? []).filter((t) => t.category === category);
 
@@ -116,8 +106,7 @@ const names = (list: DetectedTool[]) => list.map((t) => t.name).join(", ");
 export function assessAutomation(input: Input): AutomationReport {
   const { company, channels, facts } = input;
   const reviews = input.reviews ?? [];
-  const text = `${company.segment ?? ""} ${company.category ?? ""}`;
-
+  
   const hasSite =
     (!!company.website && !isGenericHost(company.website)) ||
     channels.some((c) => c.kind === "WEBSITE");
@@ -192,7 +181,7 @@ export function assessAutomation(input: Input): AutomationReport {
     if (reply) {
       evidence.push({
         source: "REVISAO",
-        text: `Mensagens automáticas no WhatsApp Business: ${reply.status === "OK" ? "configuradas" : reply.status === "WARN" ? "só parte configurada" : "nenhuma"}${reply.note ? ` (${reply.note})` : ""}.`,
+        text: `Mensagens automáticas no WhatsApp Business: ${reply.status === "OK" ? "configuradas" : reply.status === "WARN" ? "só parte configurada" : "nenhuma"}${reply.note ? ` (${reply.note})` : ""} — ${reviews.find((r) => r.target === "WHATSAPP")?.source === "AI_ASSISTED" ? "IA sugeriu, você conferiu" : "sua resposta"}.`,
       });
     }
 
@@ -231,7 +220,7 @@ export function assessAutomation(input: Input): AutomationReport {
   /* ---------- Agenda ---------- */
   {
     const booking = tools(facts, "BOOKING");
-    const typical = BOOKING_SEGMENT.test(text);
+    const typical = segmentIs("BOOKING", company);
     const evidence: AutomationEvidence[] = [];
     let state: AutomationState;
 
@@ -271,7 +260,7 @@ export function assessAutomation(input: Input): AutomationReport {
   {
     const shop = tools(facts, "ECOMMERCE");
     const delivery = tools(facts, "DELIVERY");
-    const typical = RETAIL_SEGMENT.test(text) || FOOD_SEGMENT.test(text);
+    const typical = segmentIs("RETAIL", company) || segmentIs("FOOD", company);
     const sells = !!facts?.sellsOnline || shop.length > 0 || delivery.length > 0;
     const evidence: AutomationEvidence[] = [];
     let state: AutomationState;
@@ -314,7 +303,7 @@ export function assessAutomation(input: Input): AutomationReport {
   {
     const pay = tools(facts, "PAYMENT");
     const shop = tools(facts, "ECOMMERCE");
-    const recurring = RECURRING_SEGMENT.test(text);
+    const recurring = segmentIs("RECURRING", company);
     const sells = !!facts?.sellsOnline || shop.length > 0;
     const evidence: AutomationEvidence[] = [];
     let state: AutomationState;

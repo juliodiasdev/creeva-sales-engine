@@ -52,6 +52,15 @@ export interface WebsiteFacts {
   tools?: DetectedTool[];
   /** A página usa Google Tag Manager, que pode carregar ferramentas invisíveis a esta leitura. */
   hasTagManager?: boolean;
+  /**
+   * A página inicial quase não tem texto no HTML e carrega tudo por JavaScript (React, Next, Wix…):
+   * "não encontrei botão/formulário/WhatsApp" não vale, porque esta leitura não executa scripts.
+   */
+  renderedByScript?: boolean;
+  /** Quando esta leitura foi feita (ISO). */
+  fetchedAt?: string;
+  /** O servidor recusou a leitura automática (401/403/406/429/999): o site pode estar no ar normalmente. */
+  blocked?: boolean;
 }
 
 export type ToolCategory = "CHAT" | "BOOKING" | "PAYMENT" | "CRM" | "ECOMMERCE" | "DELIVERY";
@@ -62,16 +71,20 @@ export interface DetectedTool {
 }
 
 const CTA_PATTERN =
-  /(agende|agendar|agendamento|or[cç]amento|fale conosco|fale com|entre em contato|solicite|solicitar|reserv|comprar|whatsapp|chame)/i;
+  /(agende|agendar|agendamento|marque|marcar|or[cç]amento|cota[cç][aã]o|fale conosco|fale com|entre em contato|contato|solicite|solicitar|reserv|comprar|whatsapp|chame|pe[cç]a)/i;
 
-const ECOMMERCE_PATTERN =
-  /(adicionar ao carrinho|add to cart|\bcarrinho\b|\bcheckout\b|finalizar compra|comprar agora|\bmeu carrinho\b)/i;
+/** Compra online de verdade: botão/link de carrinho ou finalização. Palavra solta não conta. */
+const CART_TEXT = /(adicionar ao carrinho|add to cart|finalizar compra)/i;
+const CART_HREF = /\/(cart|carrinho|checkout)(\/|\?|$)/i;
 
-const BOOKING_PATTERN =
-  /(agendar (consulta|hor[aá]rio|visita|atendimento)|agende (sua|seu|uma)|marque (sua|seu|uma)|reservar (mesa|hor[aá]rio)|agendamento online|calend[aá]rio de agendamento)/i;
+/** Caminho/endereço que indica uma página de agendamento (e não conversa por WhatsApp ou telefone). */
+const BOOKING_HREF = /(agend|reserv|booking|marcar|appointment|schedul)/i;
 
 const PHONE_PATTERN =
   /(?:\+?55\s?)?\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}/g;
+
+const EMAIL_IN_TEXT =
+  /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com\.br|org\.br|net\.br|gov\.br|edu\.br|med\.br|adv\.br|com|net|org|edu|gov|info|biz|app|dev|digital|online|site|store|tech|br|io|co|me)(?![a-z0-9]|\.[a-z])/gi;
 
 /** Nome inteiro da ferramenta: não casa no meio de outra palavra ("local.com" não é "cal.com"). */
 const edge = (host: string) => new RegExp(`(?:^|[^a-z0-9-])(?:${host})(?:[^a-z0-9]|$)`);
@@ -268,6 +281,48 @@ function imageStats($: cheerio.CheerioAPI) {
   return { total: imgs.length, withAlt, optimized };
 }
 
+/**
+ * Link que leva a uma CONVERSA com a empresa (número ou link curto). Link de compartilhar
+ * ("wa.me/?text=…", "send?text=…") e convite de grupo não contam.
+ */
+export function isWhatsAppContactLink(href: string): boolean {
+  const h = href.trim().toLowerCase();
+
+  if (/^https?:\/\/(www\.)?wa\.link\/[a-z0-9]+/.test(h)) return true;
+  if (/^https?:\/\/(www\.)?wa\.me\/message\/[a-z0-9]+/.test(h)) return true;
+  if (/^https?:\/\/(www\.)?wa\.me\/\+?\d{10,}/.test(h)) return true;
+
+  return (
+    /^(https?:\/\/((api|web|www)\.)?whatsapp\.com\/send|whatsapp:\/\/send)/.test(h) &&
+    /[?&]phone=\+?\d{10,}/.test(h)
+  );
+}
+
+/** Texto que uma pessoa lê: sem scripts, estilos nem modelos de página. */
+function visibleText($: cheerio.CheerioAPI): string {
+  const body = $("body").clone();
+
+  body.find("script, style, noscript, template").remove();
+
+  // Blocos vizinhos não podem "colar" ("…com.br" + "Política" vira "…com.brPolítica").
+  body.find("p, div, li, br, tr, td, th, h1, h2, h3, h4, h5, h6, section, article, footer, header, address, ul, ol, table, form, button, label, a").each((_, el) => {
+    $(el).after(" ");
+  });
+
+  return body.text().replace(/\s+/g, " ").trim();
+}
+
+/** Maior ano de copyright do rodapé ("© 2012 - 2026" é 2026), ignorando anos absurdos. */
+function copyrightYearOf(text: string, nowYear: number): number | null {
+  const years = [
+    ...text.matchAll(/(?:©|&copy;|copyright)\s*(?:\w+\s*)?(\d{4})(?:\s*[-–—]\s*(\d{4}))?/gi),
+  ].flatMap((m) => [Number(m[1]), m[2] ? Number(m[2]) : 0]);
+
+  const valid = years.filter((y) => y >= 1990 && y <= nowYear + 1);
+
+  return valid.length > 0 ? Math.max(...valid) : null;
+}
+
 function detectTechnologies(
   html: string,
   generator: string | undefined,
@@ -282,8 +337,11 @@ function detectTechnologies(
     ["Shopify", /cdn\.shopify\.com/i],
     ["Elementor", /elementor/i],
     ["Next.js", /__NEXT_DATA__/],
-    ["Google Analytics", /googletagmanager\.com|google-analytics\.com|gtag\(/i],
-    ["Meta Pixel", /connect\.facebook\.net|fbq\(/i],
+    // Analytics = o código do Google Analytics/gtag; o Tag Manager sozinho não prova que há análise.
+    ["Google Analytics", /google-analytics\.com|gtag\(|googletagmanager\.com\/gtag\/js/i],
+    ["Google Tag Manager", /googletagmanager\.com\/(?:gtm\.js|ns\.html)/i],
+    // Pixel = fbevents/fbq; o SDK do Facebook (botão curtir) não é pixel.
+    ["Meta Pixel", /fbq\(|connect\.facebook\.net\/[^"'\s]*\/fbevents\.js/i],
   ];
 
   for (const [name, re] of checks) {
@@ -326,7 +384,7 @@ export function extractWebsiteFacts(
     const href = ($(el).attr("href") ?? "").trim();
     const text = $(el).text().replace(/\s+/g, " ").trim();
 
-    if (/wa\.me|api\.whatsapp\.com|whatsapp:\/\//i.test(href)) {
+    if (isWhatsAppContactLink(href)) {
       whatsappLinks.push(href);
     }
 
@@ -379,21 +437,32 @@ export function extractWebsiteFacts(
     }
   });
 
-  const bodyText = $("body").text().replace(/\s+/g, " ");
+  // Só o texto que uma pessoa lê: IDs, datas e e-mails dentro de scripts/estilos não viram contato.
+  const bodyText = visibleText($);
 
   (bodyText.match(PHONE_PATTERN) ?? [])
     .slice(0, 5)
     .forEach((p) => phones.add(p.trim()));
 
-  (bodyText.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [])
+  // O domínio termina num sufixo conhecido e não pode "colar" em texto seguinte ("…com.brpolítica").
+  (bodyText.match(EMAIL_IN_TEXT) ?? [])
     .map((e) => normalizeEmail(e))
     .filter((e): e is string => !!e)
     .slice(0, 10)
     .forEach((e) => emails.add(e));
 
-  const copyright = bodyText.match(
-    /(?:©|&copy;|copyright)\s*(?:\w+\s*)?(\d{4})/i,
+  const tools = detectTools($);
+  const hrefs = $("a[href], iframe[src], form[action]")
+    .map((_, el) => $(el).attr("href") ?? $(el).attr("src") ?? $(el).attr("action") ?? "")
+    .get();
+
+  const bookingLink = hrefs.some(
+    (h) => BOOKING_HREF.test(h) && !/^(tel:|mailto:|https?:\/\/(wa\.me|wa\.link|api\.whatsapp\.com))/i.test(h.trim()),
   );
+
+  const scripted =
+    bodyText.length < 250 &&
+    ($("script").length >= 3 || $("#root, #__next, #app, #___gatsby, #__nuxt").length > 0);
 
   return {
     url: meta.url,
@@ -416,7 +485,7 @@ export function extractWebsiteFacts(
     ctas: [...ctas].slice(0, 8),
     formsCount: $("form").length,
     socialLinks,
-    copyrightYear: copyright ? Number(copyright[1]) : null,
+    copyrightYear: copyrightYearOf(bodyText, new Date().getFullYear()),
     hasViewport: $('meta[name="viewport"]').length > 0,
     technologies: detectTechnologies(
       html,
@@ -431,14 +500,19 @@ export function extractWebsiteFacts(
         .map((_, el) => `${$(el).attr("href") ?? ""} ${$(el).text()}`)
         .get()
         .some((t) => /(privacidade|privacy|lgpd|pol[ií]tica de dados)/i.test(t)),
+    // Loja de verdade: plataforma detectada pelo endereço, ou carrinho/finalização na página.
     sellsOnline:
-      ECOMMERCE_PATTERN.test(bodyText) ||
-      /(woocommerce|cdn\.shopify\.com|nuvemshop|lojaintegrada|vtex)/i.test(html),
-    hasBooking: BOOKING_PATTERN.test(bodyText),
+      tools.some((t) => t.category === "ECOMMERCE") ||
+      CART_TEXT.test(bodyText) ||
+      hrefs.some((h) => CART_HREF.test(h)),
+    // Agendamento de verdade: ferramenta de agenda ou link para uma página de agendamento.
+    // "Agende sua consulta" é convite (pode levar ao WhatsApp), não prova de agenda online.
+    hasBooking: tools.some((t) => t.category === "BOOKING") || bookingLink,
     legacyCues: detectLegacyCues(html, $),
     images: imageStats($),
-    tools: detectTools($),
+    tools,
     hasTagManager: /googletagmanager\.com\/(?:gtm\.js|ns\.html)/i.test(html),
+    renderedByScript: scripted,
   };
 }
 
@@ -478,6 +552,8 @@ export function failedWebsiteFacts(
     images: { total: 0, withAlt: 0, optimized: 0 },
     tools: [],
     hasTagManager: false,
+    renderedByScript: false,
+    blocked: httpStatus !== null && [401, 403, 406, 429, 999].includes(httpStatus),
   };
 }
 

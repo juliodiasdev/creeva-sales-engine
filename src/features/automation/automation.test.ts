@@ -245,7 +245,7 @@ describe("integração com presença, sinais e ligação", () => {
   const facts = read(html);
 
   const STRONG = page(
-    `<img src="/logo.webp" alt="Clínica Sorriso" loading="lazy"><a href="https://wa.me/5565992250342">Fale conosco</a><a href="https://instagram.com/clinicasorriso">ig</a><a href="/privacidade">Política de privacidade</a><form></form><button>Agendar consulta</button><p>Agende sua consulta online. © 2026 Clínica Sorriso</p><a href="mailto:contato@clinica.com.br">e</a>`,
+    `<img src="/logo.webp" alt="Clínica Sorriso" loading="lazy"><a href="https://wa.me/5565992250342">Fale conosco</a><a href="https://instagram.com/clinicasorriso">ig</a><a href="/privacidade">Política de privacidade</a><form></form><a href="/agendamento-online">Agendar consulta</a><p>© 2026 Clínica Sorriso</p><a href="mailto:contato@clinica.com.br">e</a>`,
     `<meta name="description" content="Dentista em Cuiabá"><script src="https://www.googletagmanager.com/gtag/js"></script>`,
   );
 

@@ -27,7 +27,7 @@ export function AutomationPanel({ report }: { report: AutomationReport }) {
 
       <p>{report.summary}</p>
       <p className="muted small">
-        {Math.round(report.confidence * 100)}% das áreas aplicáveis puderam ser verificadas por fora.
+        {Math.round(report.confidence * 100)}% das áreas aplicáveis foram checadas no site ou na sua revisão.
       </p>
 
       <table className="ficha-table automation-table">
