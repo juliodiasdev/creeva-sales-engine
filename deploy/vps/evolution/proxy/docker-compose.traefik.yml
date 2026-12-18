@@ -1,0 +1,19 @@
+# Para quem já usa o Traefik em Docker: acrescenta a API à rede do Traefik e cria a rota.
+# Uso:  docker compose -f docker-compose.yml -f proxy/docker-compose.traefik.yml up -d
+# Defina no .env: EVOLUTION_DOMAIN, TRAEFIK_NETWORK (nome da rede do seu Traefik),
+#                 TRAEFIK_ENTRYPOINT (ex.: websecure) e TRAEFIK_CERTRESOLVER (ex.: letsencrypt).
+services:
+  api:
+    networks: [internal, traefik]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK}
+      - traefik.http.routers.evolution.rule=Host(`${EVOLUTION_DOMAIN}`)
+      - traefik.http.routers.evolution.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.evolution.tls.certresolver=${TRAEFIK_CERTRESOLVER}
+      - traefik.http.services.evolution.loadbalancer.server.port=8080
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK}

@@ -1,0 +1,80 @@
+# Evolution API v2 (Postgres + Redis) em uma VPS COMPARTILHADA.
+# Baseado no docker-compose oficial (github.com/evolution-foundation/evolution-api), com mudanças
+# para conviver com outros projetos:
+#   - projeto/rede/volumes com nome próprio (nada de nomes genéricos que colidam);
+#   - só a API é publicada, e apenas em 127.0.0.1 (o acesso externo passa pelo seu proxy reverso);
+#     Postgres e Redis ficam na rede interna, sem porta no host;
+#   - sem o container "frontend" do compose oficial (ele abria a porta 3000 em TODAS as interfaces);
+#   - imagens com versão fixa (nada de :latest), logs com tamanho máximo, limite de memória.
+name: evolution
+
+services:
+  api:
+    image: evoapicloud/evolution-api:${EVOLUTION_TAG:-v2.3.8}
+    container_name: evolution-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file: .env
+    ports:
+      - "127.0.0.1:${EVOLUTION_PORT:-18080}:8080"
+    volumes:
+      - instances:/evolution/instances
+    networks: [internal]
+    mem_limit: ${API_MEM_LIMIT:-1g}
+    logging: &logging
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  postgres:
+    image: postgres:15
+    container_name: evolution-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DATABASE:?defina POSTGRES_DATABASE no .env}
+      POSTGRES_USER: ${POSTGRES_USERNAME:?defina POSTGRES_USERNAME no .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+    command: ["postgres", "-c", "max_connections=1000", "-c", "listen_addresses=*"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: ${DB_MEM_LIMIT:-512m}
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    container_name: evolution-redis
+    restart: unless-stopped
+    command: ["redis-server", "--port", "6379", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    logging: *logging
+
+volumes:
+  instances:
+    name: evolution_instances
+  postgres_data:
+    name: evolution_postgres_data
+  redis_data:
+    name: evolution_redis_data
+
+networks:
+  internal:
+    name: evolution_internal
+    driver: bridge
