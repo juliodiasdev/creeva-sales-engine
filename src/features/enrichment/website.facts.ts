@@ -1,6 +1,9 @@
 import * as cheerio from "cheerio";
 
 import { normalizeEmail, socialProfile } from "../../lib/normalize";
+import { CUE_FLASH, CUE_JQUERY, CUE_MOTION_TAGS, CUE_NO_DOCTYPE, CUE_OLD_DOCTYPE, legacyLevel } from "./legacy";
+
+export { legacyLevel };
 
 export interface WebsiteFacts {
   url: string;
@@ -178,36 +181,15 @@ export function detectTools($: cheerio.CheerioAPI): DetectedTool[] {
   return [...found.values()];
 }
 
-/** Sinais FORTES de código antigo; os demais são fracos e sozinhos não bastam. */
-const STRONG_CUES = new Set([
-  "sem declaração de documento moderna (doctype)",
-  "doctype antigo (HTML 4/XHTML)",
-  "usa Flash",
-  "jQuery antigo (versão 1.x/2.x)",
-  "tags obsoletas de movimento ou quadros (marquee, blink, frameset)",
-]);
-
-/**
- * NONE = nenhum sinal · MINOR = um sinal ou só sinais fracos · STRONG = um sinal forte
- * junto de outro, ou dois fortes. Só STRONG vira problema; MINOR é atenção.
- */
-export function legacyLevel(cues: string[]): "NONE" | "MINOR" | "STRONG" {
-  if (cues.length === 0) return "NONE";
-
-  const strong = cues.filter((c) => STRONG_CUES.has(c)).length;
-
-  return strong >= 2 || (strong >= 1 && cues.length >= 2) ? "STRONG" : "MINOR";
-}
-
 /** Sinais objetivos de que o código da página é antigo. Não julga o visual. */
 export function detectLegacyCues(html: string, $: cheerio.CheerioAPI): string[] {
   const cues: string[] = [];
   const doctype = html.slice(0, 1500).match(/<!doctype[^>]*>/i)?.[0];
 
   if (!doctype) {
-    cues.push("sem declaração de documento moderna (doctype)");
+    cues.push(CUE_NO_DOCTYPE);
   } else if (/xhtml|html 4|html 3|transitional|frameset/i.test(doctype)) {
-    cues.push("doctype antigo (HTML 4/XHTML)");
+    cues.push(CUE_OLD_DOCTYPE);
   }
 
   // Tabela de dados simples não é layout: precisa de tabela dentro de tabela com atributos de layout.
@@ -218,7 +200,7 @@ export function detectLegacyCues(html: string, $: cheerio.CheerioAPI): string[] 
   if (tableLayout) cues.push("layout montado com tabelas");
 
   if ($("marquee, blink, frameset, frame").length > 0) {
-    cues.push("tags obsoletas de movimento ou quadros (marquee, blink, frameset)");
+    cues.push(CUE_MOTION_TAGS);
   }
 
   if ($("font, center, big, strike").length > 0) {
@@ -229,7 +211,7 @@ export function detectLegacyCues(html: string, $: cheerio.CheerioAPI): string[] 
   if (
     $('object[type*="shockwave"], embed[type*="shockwave"], embed[src*=".swf"], object[data*=".swf"], param[value*=".swf"]').length > 0
   ) {
-    cues.push("usa Flash");
+    cues.push(CUE_FLASH);
   }
 
   const jqueryMajors = [
@@ -240,7 +222,7 @@ export function detectLegacyCues(html: string, $: cheerio.CheerioAPI): string[] 
   ].map((m) => Number(m[1]));
   const oldJquery = jqueryMajors.some((major) => major === 1 || major === 2);
 
-  if (oldJquery) cues.push("jQuery antigo (versão 1.x/2.x)");
+  if (oldJquery) cues.push(CUE_JQUERY);
 
   return cues;
 }

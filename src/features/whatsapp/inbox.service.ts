@@ -152,45 +152,74 @@ async function runSync(): Promise<SyncResult> {
   const result: SyncResult = { imported: 0, unknown: 0, failed: 0 };
 
   for (const event of pending) {
-    if (!(await claim(event.id))) continue;
+    const outcome = await processInboundEvent(event);
 
-    try {
-      // Pedido formal de parar vale para o NÚMERO, mesmo que não seja de nenhuma
-      // empresa cadastrada: vai à lista de supressão antes de qualquer outra coisa.
-      if (event.phone && event.body && looksLikeHardStop(event.body)) {
-        await suppressPhone(
-          phoneVariants(event.phone),
-          "Pedido de parar recebido por WhatsApp",
-        );
-      }
-
-      const companyId = event.phone ? await findCompanyByPhone(event.phone) : null;
-
-      if (!companyId || !event.body) {
-        await finish(event.id, 2, null);
-        result.unknown++;
-        continue;
-      }
-
-      // Empresa que ainda não está em abordagem: não há conversa para mostrar.
-      if (!(await findProspectByCompanyRepository(companyId))) {
-        await finish(event.id, 2, companyId);
-        result.unknown++;
-        continue;
-      }
-
-      await recordIncomingMessage(companyId, event.body, {
-        receivedAt: event.event_at,
-      });
-      await finish(event.id, 1, companyId);
-      result.imported++;
-    } catch {
-      // Só conta como falha definitiva depois das tentativas; antes disso volta à fila.
-      if (await fail(event).catch(() => false)) result.failed++;
-    }
+    if (outcome.state === "IMPORTED") result.imported++;
+    else if (outcome.state === "UNKNOWN") result.unknown++;
+    else if (outcome.state === "FAILED" && outcome.final) result.failed++;
   }
 
   return result;
+}
+
+export type InboundOutcome =
+  | {
+      state: "IMPORTED";
+      companyId: number;
+      messageId: number;
+      /** Pedido formal de parar: a empresa já foi suprimida. */
+      autoSuppressed: boolean;
+    }
+  | { state: "UNKNOWN"; companyId: number | null }
+  | { state: "SKIPPED" }
+  | { state: "FAILED"; final: boolean };
+
+/**
+ * Trata UM evento recebido: reivindica (ninguém mais o trata), aplica pedido de parar, acha a
+ * empresa e grava no histórico. É o mesmo caminho do app e do bot do servidor: o evento é
+ * tratado uma única vez, onde quer que chegue primeiro.
+ */
+export async function processInboundEvent(event: WhatsAppEvent): Promise<InboundOutcome> {
+  if (!(await claim(event.id))) return { state: "SKIPPED" };
+
+  try {
+    // Pedido formal de parar vale para o NÚMERO, mesmo que não seja de nenhuma
+    // empresa cadastrada: vai à lista de supressão antes de qualquer outra coisa.
+    if (event.phone && event.body && looksLikeHardStop(event.body)) {
+      await suppressPhone(phoneVariants(event.phone), "Pedido de parar recebido por WhatsApp");
+    }
+
+    const companyId = event.phone ? await findCompanyByPhone(event.phone) : null;
+
+    if (!companyId || !event.body) {
+      await finish(event.id, 2, null);
+
+      return { state: "UNKNOWN", companyId: null };
+    }
+
+    // Empresa que ainda não está em abordagem: não há conversa para mostrar.
+    if (!(await findProspectByCompanyRepository(companyId))) {
+      await finish(event.id, 2, companyId);
+
+      return { state: "UNKNOWN", companyId };
+    }
+
+    const recorded = await recordIncomingMessage(companyId, event.body, {
+      receivedAt: event.event_at,
+    });
+
+    await finish(event.id, 1, companyId);
+
+    return {
+      state: "IMPORTED",
+      companyId,
+      messageId: recorded.messageId,
+      autoSuppressed: recorded.autoSuppressed,
+    };
+  } catch {
+    // Só conta como falha definitiva depois das tentativas; antes disso volta à fila.
+    return { state: "FAILED", final: await fail(event).catch(() => false) };
+  }
 }
 
 /** Mensagens que falharam ao importar (para tentar de novo). */

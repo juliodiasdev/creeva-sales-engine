@@ -34,6 +34,7 @@ import {
   syncWhatsAppInbox,
 } from "../features/whatsapp/inbox.service";
 import type { DeliveryFailure, UnknownMessage } from "../features/whatsapp/inbox.service";
+import { resumeBot } from "../features/bot/bot.service";
 import { describeSendTarget, sendDraftViaWhatsApp } from "../features/whatsapp/send.service";
 import { getWhatsAppStatus, isWhatsAppReady } from "../features/whatsapp/whatsapp.client";
 import { STATUS_LABEL } from "../features/prospects/prospect.labels";
@@ -447,6 +448,22 @@ function ThreadView({
           </div>
         )}
 
+        {thread.conversation?.handoff_reason && !blocked && (
+          <div className="warn-box">
+            <strong>Conversa com você, o bot está pausado.</strong> {thread.conversation.handoff_reason}
+            <div className="outreach-actions">
+              <button
+                type="button"
+                className="secondary"
+                disabled={!!busy}
+                onClick={() => void run("resume", () => resumeBot(companyId))}
+              >
+                Devolver ao bot
+              </button>
+            </div>
+          </div>
+        )}
+
         {thread.optOutSuspected && !blocked && (
           <div className="warn-box">
             <strong>A última mensagem parece um pedido para parar.</strong>
@@ -485,9 +502,15 @@ function ThreadView({
           messages
             .filter((m) => m.status !== "DRAFT")
             .map((m) => (
-              <div key={m.id} className={m.direction === "IN" ? "bubble in" : "bubble out"}>
+              <div key={m.id} className={m.direction === "IN" ? "bubble in" : m.author === "BOT" ? "bubble out bot" : "bubble out"}>
                 <small>
-                  {m.direction === "IN" ? "Contato" : m.author === "AI" ? "Você (rascunho do Claude)" : "Você"}
+                  {m.direction === "IN"
+                    ? "Contato"
+                    : m.author === "BOT"
+                      ? "Bot (respondeu sozinho)"
+                      : m.author === "AI"
+                        ? "Você (rascunho do Claude)"
+                        : "Você"}
                   {" · "}
                   {formatDateTime(m.created_at)}
                 </small>
@@ -522,12 +545,12 @@ function ThreadView({
 
           <p className="muted small">
             {!waReady
-              ? "WhatsApp oficial não conectado: envie manualmente e use “Já enviei (por fora)”."
+              ? "WhatsApp não conectado: envie manualmente e use “Já enviei (por fora)”."
               : !target?.to
                 ? "Esta empresa não tem WhatsApp cadastrado."
                 : target.windowOpen
                   ? `O botão “Enviar pelo WhatsApp” envia para +${target.to}.`
-                  : "Janela de 24 horas fechada: a pessoa não escreveu no WhatsApp oficial nas últimas 24h. Envie manualmente."}
+                  : "Janela de 24 horas fechada: a pessoa não escreveu no WhatsApp oficial nas últimas 24h. Envie manualmente (a Evolution API não tem essa janela)."}
           </p>
 
           <div className="outreach-actions">

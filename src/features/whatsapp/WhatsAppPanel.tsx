@@ -33,7 +33,7 @@ export function WhatsAppPanel() {
 
   const run = useCallback(async () => {
     setCheck(undefined);
-    setCheck(await checkWhatsApp());
+    setCheck(await checkWhatsApp("META"));
     setLastEvent(await lastWebhookEventAt().catch(() => null));
   }, []);
 

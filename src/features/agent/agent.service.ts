@@ -2,7 +2,7 @@ import { createActivityRepository } from "../activities/activity.repository";
 import { claudeChatJson } from "../ai/anthropic.client";
 import type { ClaudeChatJson } from "../ai/anthropic.client";
 import { currentBottlenecks, getLatestAnalysis } from "../ai/ai.service";
-import { listBottleneckFeedback } from "../daily/call.service";
+import { listBottleneckFeedback } from "./feedback.repository";
 import { getCompanyRepository } from "../companies/company.repository";
 import {
   isCompanySuppressed,
@@ -156,7 +156,7 @@ export interface DraftOutput {
  */
 export async function draftReply(
   companyId: number,
-  options: { ignoreOptOutWarning?: boolean } = {},
+  options: { ignoreOptOutWarning?: boolean; auto?: boolean } = {},
   chat: ClaudeChatJson = claudeChatJson,
 ): Promise<DraftOutput> {
   if (generating.has(companyId)) {
@@ -174,7 +174,7 @@ export async function draftReply(
 
 async function draftReplyUnlocked(
   companyId: number,
-  options: { ignoreOptOutWarning?: boolean },
+  options: { ignoreOptOutWarning?: boolean; auto?: boolean },
   chat: ClaudeChatJson,
 ): Promise<DraftOutput> {
   const company = await getCompanyRepository(companyId);
@@ -220,7 +220,9 @@ async function draftReplyUnlocked(
 
   const analysis = await getLatestAnalysis(companyId);
 
-  if (!analysis) {
+  // Rascunho para você revisar exige diagnóstico; o bot automático responde mesmo sem ele
+  // (sem gargalos no briefing, só conversa, tira dúvidas e marca a reunião).
+  if (!analysis && !options.auto) {
     throw new Error(
       'Gere o diagnóstico da empresa primeiro (botão "Gerar plano com IA" na empresa).',
     );
@@ -245,11 +247,13 @@ async function draftReplyUnlocked(
       avaliacao_google: company.rating,
       qtd_avaliacoes: company.reviews_count,
     },
-    analise_da_ia_nao_confirmada: {
-      resumo: analysis.summary,
-      oportunidade: analysis.opportunity,
-      angulo_sugerido: analysis.outreach_angle,
-    },
+    analise_da_ia_nao_confirmada: analysis
+      ? {
+          resumo: analysis.summary,
+          oportunidade: analysis.opportunity,
+          angulo_sugerido: analysis.outreach_angle,
+        }
+      : null,
     // Fora do briefing: gargalo cuja evidência já não existe e gargalo que o vendedor marcou como errado.
     gargalos: currentBottlenecks(analysis, signals.map((sg) => sg.type))
       .filter((b) => feedback.get(b.title) !== "WRONG")
@@ -300,7 +304,7 @@ async function draftReplyUnlocked(
         conversationId: conversation.id,
         companyId,
         direction: "OUT",
-        author: "AI",
+        author: options.auto ? "BOT" : "AI",
         body: draft.message,
         status: "DRAFT",
         intent: draft.intent,
@@ -374,7 +378,7 @@ export async function approveDraft(
       "MESSAGE_SENT",
       text,
       "WHATSAPP",
-      { author: "AI", edited: edited === 1 },
+      { author: draft.author, edited: edited === 1 },
     );
   }
 }

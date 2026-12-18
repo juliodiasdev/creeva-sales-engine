@@ -1,6 +1,6 @@
 import { isGenericHost } from "../../lib/normalize";
 import type { Company } from "../companies/company.types";
-import { legacyLevel } from "../enrichment/website.facts";
+import { legacyLevel } from "../enrichment/legacy";
 import type { WebsiteFacts } from "../enrichment/website.facts";
 import { automationGaps } from "../automation/automation.engine";
 import type { AutomationReport } from "../automation/automation.engine";

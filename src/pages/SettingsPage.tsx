@@ -18,6 +18,7 @@ import { runDiagnostics } from "../features/diagnostics/diagnostics.service";
 import type { DiagnosticStep } from "../features/diagnostics/diagnostics.service";
 
 import { testOpenAiConnection } from "../features/ai/openai.client";
+import { EvolutionPanel } from "../features/evolution/EvolutionPanel";
 import { WhatsAppPanel } from "../features/whatsapp/WhatsAppPanel";
 import { testClaudeConnection } from "../features/ai/anthropic.client";
 
@@ -368,6 +369,8 @@ export function SettingsPage() {
       </section>
 
       <WhatsAppPanel />
+
+      <EvolutionPanel />
 
       <section className="panel">
         <div className="panel-title">

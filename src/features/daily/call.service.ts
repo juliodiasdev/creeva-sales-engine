@@ -23,6 +23,11 @@ import {
   rescheduleTaskRepository,
 } from "../tasks/task.repository";
 import { changeProspectStatus, markLost, recordReply } from "../workflow/workflow.service";
+import { listBottleneckFeedback } from "../agent/feedback.repository";
+import type { BottleneckVerdict } from "../agent/feedback.repository";
+
+export type { BottleneckVerdict };
+export { listBottleneckFeedback };
 
 export type CallOutcome =
   | "NO_ANSWER"
@@ -143,7 +148,6 @@ export async function recordCallOutcome(input: CallInput): Promise<void> {
 
 /* ---------- retorno sobre os gargalos (mede a precisão do diagnóstico) ---------- */
 
-export type BottleneckVerdict = "CONFIRMED" | "WRONG" | "UNKNOWN";
 
 export async function saveBottleneckFeedback(
   companyId: number,
@@ -167,19 +171,6 @@ export async function saveBottleneckFeedback(
         { onConflict: "company_id,title" },
       ),
   );
-}
-
-export async function listBottleneckFeedback(
-  companyId: number,
-): Promise<Map<string, BottleneckVerdict>> {
-  const rows = unwrap(
-    await getSupabase()
-      .from("bottleneck_feedback")
-      .select("title,verdict")
-      .eq("company_id", companyId),
-  ) as { title: string; verdict: BottleneckVerdict }[];
-
-  return new Map(rows.map((r) => [r.title, r.verdict]));
 }
 
 /* ---------- dossiê da ligação ---------- */

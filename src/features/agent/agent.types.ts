@@ -1,5 +1,6 @@
 export type MessageDirection = "IN" | "OUT";
-export type MessageAuthor = "LEAD" | "HUMAN" | "AI";
+/** BOT = enviada sozinha pelo bot do servidor; AI = rascunho do Claude que VOCÊ aprovou. */
+export type MessageAuthor = "LEAD" | "HUMAN" | "AI" | "BOT";
 export type MessageStatus = "RECEIVED" | "DRAFT" | "SENT" | "DISCARDED";
 export type DraftIntent = "CONTINUE" | "BOOK_MEETING" | "HANDOFF" | "CLOSE";
 

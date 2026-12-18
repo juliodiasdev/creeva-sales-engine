@@ -1,5 +1,11 @@
 import { getSupabase } from "../../lib/store";
 
+import { checkEvolution, evolutionSendText } from "../evolution/evolution.client";
+
+import { functionError } from "./functionError";
+import { getWhatsAppProvider } from "./provider";
+import type { WhatsAppProvider } from "./provider";
+
 export interface WhatsAppStatus {
   ok: boolean;
   configured: { token: boolean; phoneNumberId: boolean };
@@ -14,45 +20,10 @@ export type WhatsAppCheck =
   | { kind: "missing_secrets"; missing: string[] }
   | { kind: "not_installed" | "unauthorized" | "network" | "error"; message: string };
 
-/** Texto em português para qualquer erro ao chamar a função (nunca "non-2xx status code"). */
-async function functionError(error: unknown, fallback: string): Promise<string> {
-  const context = (error as { context?: Response })?.context;
+/** Diagnostica a conexão com o servidor de envio (do provedor escolhido, ou do informado). */
+export async function checkWhatsApp(provider?: WhatsAppProvider): Promise<WhatsAppCheck> {
+  if ((provider ?? (await getWhatsAppProvider())) === "EVOLUTION") return checkEvolutionAsWhatsApp();
 
-  if (context && typeof context.json === "function") {
-    try {
-      const body = (await context.json()) as { error?: string };
-
-      if (body?.error) return body.error;
-    } catch {
-      // corpo não era JSON
-    }
-  }
-
-  const status = (context as { status?: number } | undefined)?.status;
-
-  if (status === 401 || status === 403) {
-    return "Sessão expirada ou sem permissão. Saia e entre de novo no app.";
-  }
-
-  if (status === 404) {
-    return "A função whatsapp-send não está instalada no Supabase. Siga o passo a passo em Configurações → Conectar o WhatsApp.";
-  }
-
-  if (status && status >= 500) {
-    return "O servidor do WhatsApp falhou. Confira os segredos da função no Supabase e tente de novo.";
-  }
-
-  const name = (error as { name?: string })?.name ?? "";
-
-  if (/FetchError|Relay/i.test(name) || !context) {
-    return "Não foi possível falar com o Supabase. Verifique a internet e tente de novo.";
-  }
-
-  return fallback;
-}
-
-/** Diagnostica a conexão com o servidor de envio. */
-export async function checkWhatsApp(): Promise<WhatsAppCheck> {
   try {
     const { data, error } = await getSupabase().functions.invoke("whatsapp-send", {
       body: { action: "ping" },
@@ -89,6 +60,27 @@ export async function checkWhatsApp(): Promise<WhatsAppCheck> {
   }
 }
 
+/** A Evolution API vista como "WhatsApp pronto?": segredos da função e número conectado. */
+async function checkEvolutionAsWhatsApp(): Promise<WhatsAppCheck> {
+  const check = await checkEvolution();
+
+  if (check.kind !== "ok") return check;
+
+  const { configured, state, error } = check.status;
+  const missing = [
+    !configured.url && "EVOLUTION_API_URL",
+    !configured.key && "EVOLUTION_API_KEY",
+    !configured.instance && "EVOLUTION_INSTANCE",
+  ].filter(Boolean) as string[];
+
+  if (missing.length > 0) return { kind: "missing_secrets", missing };
+  if (error) return { kind: "error", message: error };
+
+  return state === "open"
+    ? { kind: "ready" }
+    : { kind: "error", message: "WhatsApp desconectado na Evolution API: gere o QR Code em Configurações e leia pelo celular." };
+}
+
 export const isWhatsAppReady = (c: WhatsAppCheck | null): boolean => c?.kind === "ready";
 
 /** Compatível com quem só precisa saber se está pronto. */
@@ -96,11 +88,15 @@ export async function getWhatsAppStatus(): Promise<WhatsAppCheck> {
   return checkWhatsApp();
 }
 
-/** Envia um texto pelo número oficial. A checagem de supressão fica no chamador. */
+/** Envia um texto pelo provedor escolhido. A checagem de supressão fica no chamador. */
 export async function sendWhatsAppText(
   to: string,
   text: string,
 ): Promise<{ wamid: string }> {
+  if ((await getWhatsAppProvider()) === "EVOLUTION") {
+    return { wamid: (await evolutionSendText(to, text)).id ?? "" };
+  }
+
   const { data, error } = await getSupabase().functions.invoke("whatsapp-send", {
     body: { action: "send", to, text },
   });

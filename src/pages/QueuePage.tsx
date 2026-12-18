@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { channelOpenUrl } from "../features/contacts/channels.engine";
 import {
@@ -8,7 +8,14 @@ import {
   rewriteQueueMessage,
 } from "../features/outreach/queue.service";
 import type { QueueSummary } from "../features/outreach/queue.service";
+import { runEvolutionBatch, sendQueueItemViaEvolution } from "../features/outreach/queue.evolution";
+import type { BatchProgress, BatchResult } from "../features/outreach/queue.evolution";
+import { getNumberSetting } from "../features/settings/settings.service";
+import { getWhatsAppProvider } from "../features/whatsapp/provider";
+import { checkWhatsApp, isWhatsAppReady } from "../features/whatsapp/whatsapp.client";
 import { skipTask } from "../features/workflow/workflow.service";
+
+import { ConfirmButton } from "../components/ConfirmButton";
 
 import { ErrorMessage } from "../components/ErrorMessage";
 import { errorMessage, formatPhone } from "../lib/format";
@@ -24,6 +31,14 @@ export function QueuePage({
   const [opened, setOpened] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  // Evolution API: envio direto da fila (você aprova; o app envia com intervalo)
+  const [evolution, setEvolution] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<BatchProgress | null>(null);
+  const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
+  const stopRef = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -37,6 +52,50 @@ export function QueuePage({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Só habilita o envio pela Evolution quando ela é o WhatsApp escolhido E está conectada.
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const ready = (await getWhatsAppProvider()) === "EVOLUTION" && isWhatsAppReady(await checkWhatsApp());
+
+        if (!cancelled) setEvolution(ready);
+      } catch {
+        if (!cancelled) setEvolution(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function sendBatch(items: QueueSummary["items"]) {
+    try {
+      setRunning(true);
+      setError("");
+      setNotice("");
+      setBatchResult(null);
+      stopRef.current = false;
+
+      const delaySeconds = await getNumberSetting("evolution_batch_delay", 60);
+
+      const result = await runEvolutionBatch(
+        items.map((item) => ({ item, text: texts[item.taskId] ?? item.message })),
+        { delaySeconds, onProgress: setProgress, shouldStop: () => stopRef.current },
+      );
+
+      setBatchResult(result);
+    } catch (err) {
+      setError(errorMessage(err, "O envio em lote falhou."));
+    } finally {
+      setRunning(false);
+      setProgress(null);
+      await load();
+    }
+  }
 
   async function run(taskId: number, fn: () => Promise<void>) {
     try {
@@ -70,10 +129,65 @@ export function QueuePage({
         </div>
 
         <p className="muted">
-          A mensagem de cada empresa já vem pronta. Clique em <strong>Abrir no WhatsApp</strong>,
-          envie por lá e depois confirme em <strong>Já enviei</strong>: só assim o envio entra no
-          histórico e o retorno é agendado. O app nunca envia sozinho.
+          A mensagem de cada empresa já vem pronta. {evolution ? (
+            <>
+              Revise e edite, depois use <strong>Enviar pela Evolution</strong> (uma) ou{" "}
+              <strong>Enviar todas</strong> (com intervalo entre elas). O app só envia o que você aprova
+              aqui, e o envio entra no histórico e agenda o retorno.
+            </>
+          ) : (
+            <>
+              Clique em <strong>Abrir no WhatsApp</strong>, envie por lá e depois confirme em{" "}
+              <strong>Já enviei</strong>: só assim o envio entra no histórico e o retorno é agendado.
+              O app nunca envia sozinho.
+            </>
+          )}
         </p>
+
+        {evolution && queue.items.length > 0 && (
+          <div className="outreach-actions">
+            {!running ? (
+              <ConfirmButton
+                disabled={full || !queue.businessHours}
+                warning={`Enviar ${Math.min(queue.items.length, remaining)} mensagem(ns) agora, uma a uma, com intervalo de cerca de 1 minuto?`}
+                confirmLabel="Enviar"
+                onConfirm={() => void sendBatch(queue.items.slice(0, remaining))}
+              >
+                Enviar todas ({Math.min(queue.items.length, remaining)}) pela Evolution
+              </ConfirmButton>
+            ) : (
+              <button type="button" className="danger" onClick={() => { stopRef.current = true; }}>
+                Parar envio
+              </button>
+            )}
+          </div>
+        )}
+
+        {progress && (
+          <p className="notice">
+            {progress.index} de {progress.total} — {progress.companyName}:{" "}
+            {progress.state === "WAITING"
+              ? `próxima em ${progress.waitSeconds} s`
+              : progress.state === "SENDING"
+                ? "enviando…"
+                : progress.state === "SENT"
+                  ? "enviada"
+                  : progress.state === "SKIPPED"
+                    ? `pulada (${progress.detail})`
+                    : `falhou (${progress.detail})`}
+            . Mantenha o app aberto.
+          </p>
+        )}
+
+        {batchResult && (
+          <p className={batchResult.stoppedBecause ? "warn-box" : "notice"}>
+            Envio terminado: {batchResult.sent} enviada(s), {batchResult.skipped} pulada(s),{" "}
+            {batchResult.failed} com falha.
+            {batchResult.stoppedBecause ? ` Parou: ${batchResult.stoppedBecause}` : ""}
+          </p>
+        )}
+
+        {notice && <p className="notice">{notice}</p>}
 
         {!queue.businessHours && (
           <p className="warn-box">
@@ -148,6 +262,25 @@ export function QueuePage({
                   </div>
 
                   <div className="task-actions">
+                    {evolution && (
+                      <button
+                        type="button"
+                        disabled={busy === item.taskId || full || running}
+                        onClick={() =>
+                          void run(item.taskId, async () => {
+                            const out = await sendQueueItemViaEvolution(item, text);
+
+                            if (out.state === "SKIPPED") setNotice(`${item.companyName}: ${out.reason}`);
+                            else setNotice(`${item.companyName}: mensagem enviada.`);
+
+                            await load();
+                          })
+                        }
+                      >
+                        Enviar pela Evolution
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       className="secondary"

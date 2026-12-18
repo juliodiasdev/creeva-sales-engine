@@ -8,6 +8,7 @@ import { listChannelsRepository } from "../contacts/channels.repository";
 import { consolidateChannels } from "../contacts/consolidate";
 
 import { lastInboundAt, syncWhatsAppInbox, windowOpenFromInbound } from "./inbox.service";
+import { getWhatsAppProvider } from "./provider";
 import { sendWhatsAppText } from "./whatsapp.client";
 
 /** Número do contato: o mesmo que escreveu para nós; senão o WhatsApp cadastrado. */
@@ -63,7 +64,10 @@ export async function sendDraftViaWhatsApp(
       throw new Error("Esta empresa pediu para não ser contatada.");
     }
 
-    if (!windowOpenFromInbound(await lastInboundAt(companyId))) {
+    // A janela de 24 horas é regra da Meta; na Evolution API não existe.
+    const provider = await getWhatsAppProvider();
+
+    if (provider === "META" && !windowOpenFromInbound(await lastInboundAt(companyId))) {
       throw new Error(
         "A janela de 24 horas está fechada: a pessoa não escreveu no WhatsApp nas últimas 24h. Envie manualmente pelo seu WhatsApp.",
       );
@@ -103,7 +107,7 @@ export async function sendDraftViaWhatsApp(
 export async function describeSendTarget(
   companyId: number,
 ): Promise<{ to: string | null; windowOpen: boolean }> {
-  const [to, last] = await Promise.all([replyNumber(companyId), lastInboundAt(companyId)]);
+  const [to, last, provider] = await Promise.all([replyNumber(companyId), lastInboundAt(companyId), getWhatsAppProvider()]);
 
-  return { to, windowOpen: windowOpenFromInbound(last) };
+  return { to, windowOpen: provider === "EVOLUTION" || windowOpenFromInbound(last) };
 }
