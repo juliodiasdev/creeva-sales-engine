@@ -312,9 +312,16 @@ export async function suppressUnknownMessage(id: number): Promise<void> {
     await getSupabase().from("whatsapp_events").select("phone").eq("id", id).limit(1),
   ) as { phone: string | null }[];
 
-  if (rows[0]?.phone) {
-    await suppressPhone(phoneVariants(rows[0].phone), "Pedido de parar recebido por WhatsApp");
+  const variants = phoneVariants(rows[0]?.phone ?? "");
+
+  // Sem número não há o que suprimir: tirar da lista em silêncio faria o pedido se perder.
+  if (variants.length === 0) {
+    throw new Error(
+      "O WhatsApp não informou o número desta pessoa. Veja quem é no celular, abra a empresa e use “Não contatar mais”.",
+    );
   }
+
+  await suppressPhone(variants, "Pedido de parar recebido por WhatsApp");
 
   await dismissUnknownMessage(id);
 }

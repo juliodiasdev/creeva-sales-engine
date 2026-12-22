@@ -16,6 +16,7 @@ import { getSetting } from "../settings/settings.service";
 import { findCompanyByPhone, isMediaPlaceholder, processInboundEvent } from "../whatsapp/inbox.service";
 import type { WhatsAppEvent } from "../whatsapp/inbox.service";
 import { phoneVariants } from "../whatsapp/phone";
+import { getWhatsAppProvider } from "../whatsapp/provider";
 import { typingDelayMs } from "../evolution/evolution.api";
 
 /**
@@ -51,8 +52,14 @@ const num = (value: string | null, fallback: number) => {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
 
+/** Mensagem mais velha que isto (número ficou desconectado e voltou) não recebe resposta automática. */
+const STALE_MS = 6 * 3_600_000;
+
+const signature = (agency: string) => `— Assistente virtual da ${agency}`;
+
 export async function loadBotSettings(): Promise<BotSettings> {
-  const [enabled, maxReplies, dailyLimit, start, end, disclosure, optout, agency] = await Promise.all([
+  const [provider, enabled, maxReplies, dailyLimit, start, end, disclosure, optout, agency] = await Promise.all([
+    getWhatsAppProvider(),
     getSetting("bot_auto_reply"),
     getSetting("bot_max_replies"),
     getSetting("bot_daily_limit"),
@@ -64,7 +71,8 @@ export async function loadBotSettings(): Promise<BotSettings> {
   ]);
 
   return {
-    enabled: enabled === "1",
+    // Voltar para o WhatsApp oficial (Meta) desliga o bot, mesmo com a opção ainda marcada.
+    enabled: enabled === "1" && provider === "EVOLUTION",
     maxReplies: Math.max(1, num(maxReplies, 6)),
     dailyLimit: Math.max(1, num(dailyLimit, 100)),
     hoursStart: Math.min(24, num(start, 0)),
@@ -178,6 +186,24 @@ async function sendFixed(
   });
 }
 
+/** Última conferência, já com o texto pronto. Devolve o motivo para NÃO enviar, ou null. */
+async function blockedBeforeSend(companyId: number, draftAskedHandoff: boolean): Promise<string | null> {
+  const [suppressed, conversation, settings, prospect] = await Promise.all([
+    isCompanySuppressed(companyId),
+    getOrCreateConversationRepository(companyId),
+    loadBotSettings(),
+    findProspectByCompanyRepository(companyId),
+  ]);
+
+  if (suppressed || conversation.opted_out === 1) return "não contatar";
+  if (!settings.enabled) return "bot desligado";
+  if (!prospect || !BOT_STATUSES.includes(prospect.status)) return "etapa do funil é conversa sua";
+  // Com intent HANDOFF, o motivo gravado é do próprio rascunho.
+  if (conversation.handoff_reason && !draftAskedHandoff) return "conversa está com você";
+
+  return null;
+}
+
 /**
  * Trata uma mensagem recebida: importa para o histórico (mesmo caminho do app) e, com o bot
  * ligado e dentro dos limites, responde. Cada passo que não é seguro vira "passei para você".
@@ -235,6 +261,13 @@ export async function handleInboundEvent(event: WhatsAppEvent, deps: BotDeps): P
   }
 
   if (!phone) return { action: "SILENT", reason: "sem número para responder" };
+
+  const receivedAt = event.event_at ? new Date(event.event_at).getTime() : null;
+
+  // Número reconectado: a Evolution entrega de uma vez o que chegou enquanto estava fora.
+  if (receivedAt !== null && deps.now().getTime() - receivedAt > STALE_MS) {
+    return handoff(conversation.id, "Mensagem antiga, entregue com atraso pelo WhatsApp: veja a conversa e responda você.");
+  }
 
   // Mídia: o bot não entende. Áudio recebe um aviso fixo; o resto vai para você.
   const body = event.body ?? "";
@@ -302,9 +335,25 @@ export async function handleInboundEvent(event: WhatsAppEvent, deps: BotDeps): P
     return handoff(conversation.id, `O bot não conseguiu escrever a resposta (${message}). Responda você.`);
   }
 
-  const firstBotMessage = !messages.some((m) => m.author === "BOT");
-  const text = settings.disclosure && firstBotMessage
-    ? `${draft.message}\n\n— Assistente virtual da ${settings.agency}`
+  // Enquanto o Claude escrevia, você pode ter marcado "não contatar", assumido ou desligado o bot.
+  try {
+    const blocked = await blockedBeforeSend(companyId, draft.intent === "HANDOFF");
+
+    if (blocked) {
+      await discardDraft(draft.messageId);
+
+      return { action: "SILENT", reason: blocked };
+    }
+  } catch (err) {
+    await discardDraft(draft.messageId).catch(() => undefined);
+
+    return handoff(conversation.id, `Não consegui conferir se podia enviar (${err instanceof Error ? err.message : "erro"}). Responda você.`);
+  }
+
+  // O aviso de áudio não se identifica: conta a assinatura, não "já houve mensagem do bot".
+  const introduced = messages.some((m) => m.author === "BOT" && m.body.includes("— Assistente virtual da "));
+  const text = settings.disclosure && !introduced
+    ? `${draft.message}\n\n${signature(settings.agency)}`
     : draft.message;
 
   let sentMessage: { id: string | null };

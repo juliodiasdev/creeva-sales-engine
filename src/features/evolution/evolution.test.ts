@@ -63,6 +63,21 @@ describe("Evolution API: cliente", () => {
     expect(calls(f)[1].body).toEqual({ number: "5565992250342", delay: 1500, linkPreview: false, text: "Oi" });
   });
 
+  it("envio sem resposta a tempo: avisa que PODE ter saído e não tenta outro formato", async () => {
+    vi.useFakeTimers();
+
+    try {
+      const f = vi.fn((_u: string, init: RequestInit) => new Promise((_r, reject) => init.signal!.addEventListener("abort", () => reject(new Error("aborted")))));
+      const sent = expect(sendText(cfg, "5565992250342", "Oi", {}, f as never)).rejects.toThrow(/PODE ter sido enviada/);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await sent;
+      expect(f).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("envio: versão que não devolve o ID da mensagem não quebra", async () => {
     const f = vi.fn().mockResolvedValue(res(200, { status: "PENDING" }));
 
@@ -184,8 +199,9 @@ describe("Evolution API: leitura do webhook", () => {
     const withAlt = parseEvolutionPayload(upsert({ conversation: "oi" }, { remoteJid: "9988@lid", remoteJidAlt: "5565992250342@s.whatsapp.net" }));
     expect(withAlt[0].phone).toBe("5565992250342");
 
+    // `sender` é o número da própria instância: usá-lo atribuiria a mensagem (e um "pare") a você mesmo
     const bySender = parseEvolutionPayload({ ...upsert({ conversation: "oi" }, { remoteJid: "9988@lid" }), sender: "5565992250342@s.whatsapp.net" });
-    expect(bySender[0].phone).toBe("5565992250342");
+    expect(bySender[0].phone).toBeNull();
 
     const hidden = parseEvolutionPayload(upsert({ conversation: "oi" }, { remoteJid: "9988@lid" }));
     expect(hidden[0].phone).toBeNull();

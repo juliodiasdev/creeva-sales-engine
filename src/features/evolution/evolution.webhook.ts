@@ -35,8 +35,11 @@ const toPhone = (jid: unknown): string | null => {
   return d.length >= 10 && d.length <= 15 ? d : null;
 };
 
-/** Telefone do contato: o JID comum, ou o "alternativo" quando o WhatsApp esconde o número (@lid). */
-function phoneOf(msg: any, payload: any): string | null {
+/**
+ * Telefone do contato: o JID comum, ou o "alternativo" quando o WhatsApp esconde o número (@lid).
+ * `payload.sender` NÃO serve: na Evolution ele é o número da própria instância (o seu).
+ */
+function phoneOf(msg: any): string | null {
   const key = msg?.key ?? {};
   const direct = toPhone(key.remoteJid);
 
@@ -47,8 +50,7 @@ function phoneOf(msg: any, payload: any): string | null {
       toPhone(key.remoteJidAlt) ??
       toPhone(msg?.remoteJidAlt) ??
       toPhone(key.senderPn) ??
-      toPhone(msg?.senderPn) ??
-      toPhone(payload?.sender)
+      toPhone(msg?.senderPn)
     );
   }
 
@@ -77,7 +79,7 @@ function textOf(message: any): { body: string; media: EvoEvent["media"] } | null
     return null;
   }
 
-  const m = message.ephemeralMessage?.message ?? message.viewOnceMessage?.message ?? message;
+  const m = message.ephemeralMessage?.message ?? message.viewOnceMessage?.message ?? message.viewOnceMessageV2?.message ?? message;
 
   const plain =
     m.conversation ??
@@ -164,7 +166,7 @@ export function parseEvolutionPayload(
       events.push({
         kind,
         wamid: String(key.id),
-        phone: phoneOf(msg, payload),
+        phone: phoneOf(msg),
         name: kind === "IN" ? (msg?.pushName ? String(msg.pushName) : null) : null,
         body: text.body,
         media: text.media,

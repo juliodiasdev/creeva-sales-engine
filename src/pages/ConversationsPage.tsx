@@ -186,7 +186,7 @@ export function ConversationsPage({
                 <strong>{i.companyName}</strong>
                 <small>
                   {STATUS_LABEL[i.stage]}
-                  {i.awaitingReply ? " · respondeu, aguardando você" : ""}
+                  {i.awaitingReply ? " · aguardando você" : ""}
                   {i.hasDraft ? " · rascunho pronto" : ""}
                   {i.optedOut ? " · não contatar" : ""}
                 </small>
@@ -222,7 +222,7 @@ export function ConversationsPage({
             <strong>Mensagens que o WhatsApp não entregou ({deliveryFailures.length})</strong>
             {deliveryFailures.map((d) => (
               <p key={d.id}>
-                <small className="muted">+{d.phone}</small> {d.reason ?? "Falha na entrega."}{" "}
+                <small className="muted">{d.phone ? `+${d.phone}` : "número não informado"}</small> {d.reason ?? "Falha na entrega."}{" "}
                 <button
                   type="button"
                   className="chip"
@@ -245,7 +245,7 @@ export function ConversationsPage({
             {unknown.map((u) => (
               <p key={u.id}>
                 <small className="muted">
-                  +{u.phone}
+                  {u.phone ? `+${u.phone}` : "número oculto pelo WhatsApp"}
                   {u.name ? ` · ${u.name}` : ""}
                   {u.company_name ? ` · ${u.company_name} (ainda não está em abordagem)` : " · número sem empresa"}
                 </small>
@@ -266,9 +266,9 @@ export function ConversationsPage({
                   type="button"
                   className="chip"
                   onClick={() =>
-                    void suppressUnknownMessage(u.id).then(async () =>
-                      setUnknown(await listUnknownMessages()),
-                    )
+                    void suppressUnknownMessage(u.id)
+                      .then(async () => setUnknown(await listUnknownMessages()))
+                      .catch((err) => setError(errorMessage(err, "Não foi possível suprimir o número.")))
                   }
                 >
                   Pediu para parar
@@ -385,7 +385,7 @@ function ThreadView({
   }
 
   const messages = thread.messages;
-  const draft = [...messages].reverse().find((m) => m.status === "DRAFT");
+  const draft = [...messages].reverse().find((m) => m.status === "DRAFT" && m.author !== "BOT");
   const sent = messages.filter((m) => m.status !== "DRAFT");
   const awaiting = sent.length > 0 && sent[sent.length - 1].direction === "IN";
   const bottlenecks = parseBottlenecks(analysis);

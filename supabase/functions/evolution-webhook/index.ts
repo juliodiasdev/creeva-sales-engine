@@ -486,9 +486,9 @@ async function suppressedCompanyIds(companyIds) {
   }
   return result;
 }
-var HARD_STOP = /\b(descadastr\w*|me (tire|tira|retire|retira|remova|remove|exclua|exclui) da lista|sair da lista|(pare|parem|para) de (me |nos )?(mandar|enviar|chamar|ligar|escrever|incomodar|procurar)|n[ãa]o (me |nos )?(chame|chamem|mande|mandem|envie|enviem|ligue|liguem|escreva|escrevam|procure|procurem|incomode|incomodem)( mais)?|(j[áa] )?pedi (pra|para) (voc[êe]s? )?parar|nunca mais (me |nos )?(escreva|mande|envie|chame|ligue)|chega de (mensage(m|ns)|liga[çc][õo]es|contatos?)|n[ãa]o (quero|desejo) (mais )?(receber|mensage(m|ns)|contato)|(me |nos )?deixa(m)? (a gente |eu )?em paz|tir[ea] (o |meu |o meu )(n[úu]mero|contato))/i;
-var HARD_STOP_SHORT = /^\s*(pare|parar|parem|chega|sair|stop|cancelar|descadastrar)\W*$/i;
-var SOFT_NO = /\b(n[ãa]o (quero|tenho interesse|precisamos|precisa mandar)|sem interesse|agora n[ãa]o|j[áa] tenho (site|sistema|fornecedor)|pode parar|podem parar|para com isso|pare\b|parar de|spam|denunci\w*|lgpd|bloque(ar|ei|ando)|n[ãa]o precisa (mais )?(mandar|enviar))/i;
+var HARD_STOP = /\b(descadastr\w*|me (tire|tira|retire|retira|remova|remove|exclua|exclui) (da|dessa|desta|de sua) (sua )?lista|sair (da|dessa|desta) (sua )?lista|(pare|parem|para) de (me |nos )?(mandar|enviar|chamar|ligar|escrever|incomodar|procurar)|n[ãa]o (me |nos )?(chame|chamem|mande|mandem|envie|enviem|ligue|liguem|escreva|escrevam|procure|procurem|incomode|incomodem)( mais)?|(j[áa] )?pedi (pra|para) (voc[êe]s? )?parar|nunca mais (me |nos )?(escreva|mande|envie|chame|ligue)|chega de (mensage(m|ns)|liga[çc][õo]es|contatos?)|n[ãa]o (quero|desejo) (mais )?(receber|mensage(m|ns)|contato)|(me |nos )?deixa(m)? (a gente |eu )?em paz|tir[ea] (o |meu |o meu )(n[úu]mero|contato))/i;
+var HARD_STOP_SHORT = /^\W*((ol[áa]|oi|bom dia|boa tarde|boa noite)\W+)?((por favor|favor)\W+)?((eu )?(quero|desejo|prefiro|gostaria de) (sair|parar)|pare|parar|parem|chega|sair|stop|cancelar|descadastrar)(\W+(por favor|por gentileza|pfv?r?|obrigad[oa]|obg|grat[oa]))*\W*$/i;
+var SOFT_NO = /\b(n[ãa]o (quero|tenho interesse|precisamos|precisa mandar)|sem interesse|agora n[ãa]o|j[áa] tenho (site|sistema|fornecedor)|pode parar|podem parar|para com isso|pare\b|parar de|spam|denunci\w*|lgpd|bloque(ar|ei|ando)|n[ãa]o precisa (mais )?(mandar|enviar)|sair\b|(remov|retir|tir|exclu|apag)\w* .{0,30}\b(lista|n[úu]mero|contato|cadastro)\b)/i;
 var norm = (text2) => text2.normalize("NFC");
 function looksLikeHardStop(text2) {
   const t = norm(text2);
@@ -1112,6 +1112,11 @@ async function discardDraft(messageId) {
   await resolveDraftRepository(messageId, { status: "DISCARDED" });
 }
 
+// src/features/whatsapp/provider.ts
+async function getWhatsAppProvider() {
+  return await getSetting("whatsapp_provider") === "EVOLUTION" ? "EVOLUTION" : "META";
+}
+
 // src/features/evolution/evolution.api.ts
 var EvolutionError = class extends Error {
   constructor(message, status = null, code = null) {
@@ -1168,7 +1173,9 @@ async function evoRequest(cfg, method, path, body, fetchImpl = fetch) {
     return { status: res.status, ok: res.ok, data };
   } catch (err) {
     throw new EvolutionError(
-      controller.signal.aborted ? "A Evolution API demorou demais para responder." : `N\xE3o foi poss\xEDvel falar com a Evolution API (${err instanceof Error ? err.message : "falha de rede"}). Confira o endere\xE7o do servidor.`
+      controller.signal.aborted ? "A Evolution API demorou demais para responder." : `N\xE3o foi poss\xEDvel falar com a Evolution API (${err instanceof Error ? err.message : "falha de rede"}). Confira o endere\xE7o do servidor.`,
+      null,
+      controller.signal.aborted ? "TIMEOUT" : null
     );
   } finally {
     clearTimeout(timer);
@@ -1196,7 +1203,18 @@ async function sendText(cfg, to, text2, options = {}, fetchImpl) {
   ];
   let res = null;
   for (const body of attempts) {
-    res = await evoRequest(cfg, "POST", path, body, fetchImpl);
+    try {
+      res = await evoRequest(cfg, "POST", path, body, fetchImpl);
+    } catch (err) {
+      if (err instanceof EvolutionError && err.code === "TIMEOUT") {
+        throw new EvolutionError(
+          "A Evolution API demorou demais para responder: a mensagem PODE ter sido enviada. Confira no WhatsApp antes de enviar de novo.",
+          null,
+          "TIMEOUT"
+        );
+      }
+      throw err;
+    }
     if (res.status !== 400) break;
   }
   const data = must(res);
@@ -1211,8 +1229,11 @@ var num = (value, fallback) => {
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
+var STALE_MS = 6 * 36e5;
+var signature = (agency) => `\u2014 Assistente virtual da ${agency}`;
 async function loadBotSettings() {
-  const [enabled, maxReplies, dailyLimit, start, end, disclosure, optout, agency] = await Promise.all([
+  const [provider, enabled, maxReplies, dailyLimit, start, end, disclosure, optout, agency] = await Promise.all([
+    getWhatsAppProvider(),
     getSetting("bot_auto_reply"),
     getSetting("bot_max_replies"),
     getSetting("bot_daily_limit"),
@@ -1223,7 +1244,8 @@ async function loadBotSettings() {
     getSetting("company_name")
   ]);
   return {
-    enabled: enabled === "1",
+    // Voltar para o WhatsApp oficial (Meta) desliga o bot, mesmo com a opção ainda marcada.
+    enabled: enabled === "1" && provider === "EVOLUTION",
     maxReplies: Math.max(1, num(maxReplies, 6)),
     dailyLimit: Math.max(1, num(dailyLimit, 100)),
     hoursStart: Math.min(24, num(start, 0)),
@@ -1289,6 +1311,19 @@ async function sendFixed(companyId, phone, text2, deps) {
     status: "SENT"
   });
 }
+async function blockedBeforeSend(companyId, draftAskedHandoff) {
+  const [suppressed, conversation, settings, prospect] = await Promise.all([
+    isCompanySuppressed(companyId),
+    getOrCreateConversationRepository(companyId),
+    loadBotSettings(),
+    findProspectByCompanyRepository(companyId)
+  ]);
+  if (suppressed || conversation.opted_out === 1) return "n\xE3o contatar";
+  if (!settings.enabled) return "bot desligado";
+  if (!prospect || !BOT_STATUSES.includes(prospect.status)) return "etapa do funil \xE9 conversa sua";
+  if (conversation.handoff_reason && !draftAskedHandoff) return "conversa est\xE1 com voc\xEA";
+  return null;
+}
 async function handleInboundEvent(event, deps) {
   const outcome = await processInboundEvent(event);
   if (outcome.state !== "IMPORTED") {
@@ -1325,6 +1360,10 @@ async function handleInboundEvent(event, deps) {
     return { action: "SILENT", reason: "conversa est\xE1 com voc\xEA" };
   }
   if (!phone) return { action: "SILENT", reason: "sem n\xFAmero para responder" };
+  const receivedAt = event.event_at ? new Date(event.event_at).getTime() : null;
+  if (receivedAt !== null && deps.now().getTime() - receivedAt > STALE_MS) {
+    return handoff(conversation.id, "Mensagem antiga, entregue com atraso pelo WhatsApp: veja a conversa e responda voc\xEA.");
+  }
   const body = event.body ?? "";
   if (isMediaPlaceholder(body)) {
     if (/^\[áudio recebido/i.test(body) && !messages.some((m) => m.body === AUDIO_NOTE)) {
@@ -1367,10 +1406,20 @@ async function handleInboundEvent(event, deps) {
     }
     return handoff(conversation.id, `O bot n\xE3o conseguiu escrever a resposta (${message}). Responda voc\xEA.`);
   }
-  const firstBotMessage = !messages.some((m) => m.author === "BOT");
-  const text2 = settings.disclosure && firstBotMessage ? `${draft.message}
+  try {
+    const blocked = await blockedBeforeSend(companyId, draft.intent === "HANDOFF");
+    if (blocked) {
+      await discardDraft(draft.messageId);
+      return { action: "SILENT", reason: blocked };
+    }
+  } catch (err) {
+    await discardDraft(draft.messageId).catch(() => void 0);
+    return handoff(conversation.id, `N\xE3o consegui conferir se podia enviar (${err instanceof Error ? err.message : "erro"}). Responda voc\xEA.`);
+  }
+  const introduced = messages.some((m) => m.author === "BOT" && m.body.includes("\u2014 Assistente virtual da "));
+  const text2 = settings.disclosure && !introduced ? `${draft.message}
 
-\u2014 Assistente virtual da ${settings.agency}` : draft.message;
+${signature(settings.agency)}` : draft.message;
   let sentMessage;
   try {
     sentMessage = await deps.send(phone, text2, typingDelayMs(text2));
@@ -1425,12 +1474,12 @@ var toPhone = (jid) => {
   const d = jid.split("@")[0].split(":")[0].replace(/\D/g, "");
   return d.length >= 10 && d.length <= 15 ? d : null;
 };
-function phoneOf(msg, payload) {
+function phoneOf(msg) {
   const key = msg?.key ?? {};
   const direct = toPhone(key.remoteJid);
   if (direct) return direct;
   if (typeof key.remoteJid === "string" && key.remoteJid.endsWith("@lid")) {
-    return toPhone(key.remoteJidAlt) ?? toPhone(msg?.remoteJidAlt) ?? toPhone(key.senderPn) ?? toPhone(msg?.senderPn) ?? toPhone(payload?.sender);
+    return toPhone(key.remoteJidAlt) ?? toPhone(msg?.remoteJidAlt) ?? toPhone(key.senderPn) ?? toPhone(msg?.senderPn);
   }
   return null;
 }
@@ -1445,7 +1494,7 @@ function textOf(message) {
   if (message.protocolMessage || message.reactionMessage || message.senderKeyDistributionMessage) {
     return null;
   }
-  const m = message.ephemeralMessage?.message ?? message.viewOnceMessage?.message ?? message;
+  const m = message.ephemeralMessage?.message ?? message.viewOnceMessage?.message ?? message.viewOnceMessageV2?.message ?? message;
   const plain = m.conversation ?? m.extendedTextMessage?.text ?? m.buttonsResponseMessage?.selectedDisplayText ?? m.templateButtonReplyMessage?.selectedDisplayText ?? m.listResponseMessage?.title;
   if (typeof plain === "string" && plain.trim()) return { body: plain, media: null };
   if (m.audioMessage) {
@@ -1498,7 +1547,7 @@ function parseEvolutionPayload(payload, options = {}) {
       events.push({
         kind,
         wamid: String(key.id),
-        phone: phoneOf(msg, payload),
+        phone: phoneOf(msg),
         name: kind === "IN" ? msg?.pushName ? String(msg.pushName) : null : null,
         body: text2.body,
         media: text2.media,

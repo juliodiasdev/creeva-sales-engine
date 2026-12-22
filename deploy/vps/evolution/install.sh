@@ -45,13 +45,28 @@ DEST="$STACKS_DIR/$STACK"
 
 # ---------- verificações (nada é alterado até aqui) ----------
 if [ -e "$DEST/.env" ]; then
-  die "$DEST/.env já existe: a Evolution já foi instalada aqui. Para atualizar use update.sh (não sobrescrevo senhas)."
+  die "$DEST/.env já existe: a Evolution já foi instalada aqui. Para atualizar use update.sh (não sobrescrevo senhas). Se a instalação parou no meio:  cd $DEST && docker compose up -d"
 fi
 
 command -v docker >/dev/null 2>&1 || die "Docker não está instalado."
 docker compose version >/dev/null 2>&1 || die "o plugin 'docker compose' não foi encontrado."
 if [ "$DRY" -eq 0 ] && [ "$START" -eq 1 ]; then docker info >/dev/null 2>&1 || die "sem acesso ao Docker (rode como root, com sudo, ou entre no grupo docker)."; fi
 command -v openssl >/dev/null 2>&1 || die "openssl não encontrado (usado para gerar as senhas)."
+
+case "$TAG" in
+  v2.[0-3].*|2.[0-3].*) ;;
+  *) say "AVISO: '$TAG' pode exigir ativação de licença (HTTP 503 LICENSE_REQUIRED). O padrão deste pacote é v2.3.8." ;;
+esac
+
+# Outra Evolution (ou outro projeto) com os mesmos nomes seria recriada ou teria o banco reaproveitado: para antes.
+if docker info >/dev/null 2>&1; then
+  taken="$( { docker ps -a --format 'container {{.Names}}' | grep -xE 'container evolution-(api|postgres|redis)'
+    docker ps -a --filter "label=com.docker.compose.project=$STACK" --format 'projeto compose evolution: {{.Names}}'
+    docker volume ls --format 'volume {{.Name}}' | grep -xE 'volume evolution_(instances|postgres_data|redis_data)'
+    docker network ls --format 'rede {{.Name}}' | grep -xE 'rede evolution_internal'; } 2>/dev/null || true)"
+  [ -z "$taken" ] || die "já existem nesta VPS recursos com os nomes que este pacote usa; não vou tocar neles:
+$taken"
+fi
 
 port_in_use() {
   # 1) ss, quando existe; 2) tentativa de conexão local (funciona sem ss).
@@ -65,6 +80,7 @@ say "Instalando '$STACK' em $DEST  (domínio: $DOMAIN, porta local: 127.0.0.1:$P
 
 # ---------- pasta do projeto ----------
 run mkdir -p "$DEST/backups" "$DEST/proxy"
+run chmod 700 "$DEST/backups"
 run cp "$SRC/docker-compose.yml" "$DEST/docker-compose.yml"
 run cp "$SRC/.env.example" "$DEST/.env.example"
 for f in backup.sh update.sh status.sh; do run cp "$SRC/$f" "$DEST/$f"; run chmod 750 "$DEST/$f"; done

@@ -65,6 +65,10 @@ export interface QueueSummary {
   businessHours: boolean;
 }
 
+/**
+ * Mensagens que VOCÊ enviou hoje. As respostas do bot têm limite próprio (bot_daily_limit): se
+ * contassem aqui, um dia de muitas respostas travaria a fila de primeiros contatos.
+ */
 export async function countSentToday(): Promise<number> {
   const rows = unwrap(
     await getSupabase()
@@ -72,9 +76,9 @@ export async function countSentToday(): Promise<number> {
       .select("id,metadata")
       .eq("type", "MESSAGE_SENT")
       .gte("occurred_at", startOfTodayIso()),
-  ) as { id: number }[];
+  ) as { id: number; metadata: string | null }[];
 
-  return rows.length;
+  return rows.filter((r) => !/"author"\s*:\s*"BOT"/.test(r.metadata ?? "")).length;
 }
 
 /**

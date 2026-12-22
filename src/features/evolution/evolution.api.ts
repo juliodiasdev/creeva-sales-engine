@@ -110,6 +110,8 @@ export async function evoRequest<T = any>(
       controller.signal.aborted
         ? "A Evolution API demorou demais para responder."
         : `Não foi possível falar com a Evolution API (${err instanceof Error ? err.message : "falha de rede"}). Confira o endereço do servidor.`,
+      null,
+      controller.signal.aborted ? "TIMEOUT" : null,
     );
   } finally {
     clearTimeout(timer);
@@ -310,7 +312,20 @@ export async function sendText(
   let res: EvoResponse | null = null;
 
   for (const body of attempts) {
-    res = await evoRequest(cfg, "POST", path, body, fetchImpl);
+    try {
+      res = await evoRequest(cfg, "POST", path, body, fetchImpl);
+    } catch (err) {
+      // Sem resposta não dá para saber se saiu: quem lê precisa conferir antes de repetir.
+      if (err instanceof EvolutionError && err.code === "TIMEOUT") {
+        throw new EvolutionError(
+          "A Evolution API demorou demais para responder: a mensagem PODE ter sido enviada. Confira no WhatsApp antes de enviar de novo.",
+          null,
+          "TIMEOUT",
+        );
+      }
+
+      throw err;
+    }
 
     if (res.status !== 400) break;
   }

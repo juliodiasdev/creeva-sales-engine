@@ -28,7 +28,7 @@ const PHONE = "5565992250342";
 const upsert = (id: string, message: Record<string, unknown>, key: Record<string, unknown> = {}, event = "messages.upsert", instance = "creava") => ({
   event,
   instance,
-  data: { key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: false, id, ...key }, pushName: "Maria", message, messageTimestamp: 1_760_000_000 },
+  data: { key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: false, id, ...key }, pushName: "Maria", message, messageTimestamp: Date.parse("2026-10-13T14:59:00Z") / 1000 },
 });
 
 describe("webhook da Evolution", () => {
@@ -73,6 +73,7 @@ describe("webhook da Evolution", () => {
     companyId = (await importCompany({ name: "Clínica Sorriso", city: "Cuiabá", phone: "(65) 99225-0342" }, "MANUAL")).id;
     await createProspect(companyId);
     await setSetting("bot_auto_reply", "1");
+    await setSetting("whatsapp_provider", "EVOLUTION");
   });
 
   it("só aceita quem tem o segredo (cabeçalho ou ?secret=) e só POST", async () => {

@@ -60,7 +60,9 @@ async function evoRequest(cfg, method, path, body, fetchImpl = fetch) {
     return { status: res.status, ok: res.ok, data };
   } catch (err) {
     throw new EvolutionError(
-      controller.signal.aborted ? "A Evolution API demorou demais para responder." : `N\xE3o foi poss\xEDvel falar com a Evolution API (${err instanceof Error ? err.message : "falha de rede"}). Confira o endere\xE7o do servidor.`
+      controller.signal.aborted ? "A Evolution API demorou demais para responder." : `N\xE3o foi poss\xEDvel falar com a Evolution API (${err instanceof Error ? err.message : "falha de rede"}). Confira o endere\xE7o do servidor.`,
+      null,
+      controller.signal.aborted ? "TIMEOUT" : null
     );
   } finally {
     clearTimeout(timer);
@@ -179,7 +181,18 @@ async function sendText(cfg, to, text, options = {}, fetchImpl) {
   ];
   let res = null;
   for (const body of attempts) {
-    res = await evoRequest(cfg, "POST", path, body, fetchImpl);
+    try {
+      res = await evoRequest(cfg, "POST", path, body, fetchImpl);
+    } catch (err) {
+      if (err instanceof EvolutionError && err.code === "TIMEOUT") {
+        throw new EvolutionError(
+          "A Evolution API demorou demais para responder: a mensagem PODE ter sido enviada. Confira no WhatsApp antes de enviar de novo.",
+          null,
+          "TIMEOUT"
+        );
+      }
+      throw err;
+    }
     if (res.status !== 400) break;
   }
   const data = must(res);

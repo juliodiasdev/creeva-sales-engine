@@ -13,8 +13,9 @@ import { importCompany } from "../companies/company.service";
 import { createProspect } from "../prospects/prospect.service";
 import { ensureServicesSeed } from "../services/services.service";
 import { setSetting } from "../settings/settings.service";
-import { isCompanySuppressed } from "../compliance/suppression.service";
-import { loadThread, recordIncomingMessage } from "../agent/conversation.service";
+import { countSentToday } from "../outreach/queue.service";
+import { isCompanySuppressed, suppressCompany } from "../compliance/suppression.service";
+import { listConversationSummaries, loadThread, recordIncomingMessage } from "../agent/conversation.service";
 import { markLost } from "../workflow/workflow.service";
 import type { WhatsAppEvent } from "../whatsapp/inbox.service";
 
@@ -73,6 +74,7 @@ beforeEach(async () => {
   companyId = (await importCompany({ name: "Clínica Sorriso", city: "Cuiabá", phone: "(65) 99225-0342" }, "MANUAL")).id;
   prospectId = await createProspect(companyId);
   await setSetting("bot_auto_reply", "1");
+  await setSetting("whatsapp_provider", "EVOLUTION");
 });
 
 describe("bot de respostas (Evolution API)", () => {
@@ -294,6 +296,82 @@ describe("bot de respostas (Evolution API)", () => {
 
     expect(again).toMatchObject({ action: "NOT_IMPORTED", reason: "SKIPPED" });
     expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("travas de segurança do bot", () => {
+  it("voltar para o WhatsApp oficial (Meta) desliga o bot, mesmo com a opção marcada", async () => {
+    await setSetting("whatsapp_provider", "META");
+
+    expect(await handleInboundEvent(await incoming("Oi"), deps())).toEqual({ action: "OFF" });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["marcou 'não contatar'", () => suppressCompany(companyId, "teste"), "não contatar"],
+    ["desligou o bot", () => setSetting("bot_auto_reply", "0"), "bot desligado"],
+    ["mudou a etapa do funil", () => markLost(prospectId, "PRICE"), "etapa do funil é conversa sua"],
+  ])("você %s enquanto o Claude escrevia: nada é enviado", async (_n, act, reason) => {
+    chat.mockImplementation(async () => {
+      await act();
+
+      return ok("Olá!");
+    });
+
+    expect(await handleInboundEvent(await incoming("Oi"), deps())).toEqual({ action: "SILENT", reason });
+    expect(send).not.toHaveBeenCalled();
+    expect(await botMessages()).toEqual([]);
+  });
+
+  it.each(["Sair, por favor", "quero sair", "SAIR obrigado", "me tira dessa lista", "Boa tarde, sair"])(
+    "'%s' é pedido de parar: suprime e não chama a IA",
+    async (text) => {
+      await handleInboundEvent(await incoming(text), deps());
+
+      expect(await isCompanySuppressed(companyId)).toBe(true);
+      expect(chat).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["prefiro que vocês removam meu contato", "como faço pra sair disso?"])(
+    "'%s' não suprime sozinho, mas também não recebe resposta automática",
+    async (text) => {
+      expect(await handleInboundEvent(await incoming(text), deps())).toMatchObject({ action: "HANDOFF", replied: false });
+      expect(await isCompanySuppressed(companyId)).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it("mensagem entregue com horas de atraso (número reconectado) vai para você", async () => {
+    const event = { ...(await incoming("Oi")), event_at: "2026-10-13T03:00:00Z" };
+
+    expect(await handleInboundEvent(event, deps())).toMatchObject({ action: "HANDOFF", replied: false });
+    expect(send).not.toHaveBeenCalled();
+    expect(await handoffReason()).toMatch(/Mensagem antiga/);
+  });
+
+  it("depois do aviso de áudio, a primeira resposta ainda se identifica como assistente virtual", async () => {
+    await handleInboundEvent(await incoming("[áudio recebido: abra no WhatsApp para ouvir]"), deps());
+    await handleInboundEvent(await incoming("Como funciona?"), deps());
+
+    expect(send.mock.calls[1][1]).toMatch(/— Assistente virtual da /);
+  });
+
+  it("o bot respondeu e passou para você: a conversa aparece como 'aguardando você'", async () => {
+    chat.mockResolvedValue(ok("Que bom! Vamos marcar?", "BOOK_MEETING"));
+    await handleInboundEvent(await incoming("Quero conversar"), deps());
+
+    expect((await listConversationSummaries())[0].awaitingReply).toBe(true);
+
+    await resumeBot(companyId);
+    expect((await listConversationSummaries())[0].awaitingReply).toBe(false);
+  });
+
+  it("respostas do bot não gastam o limite diário da fila de primeiros contatos", async () => {
+    await handleInboundEvent(await incoming("Oi"), deps());
+
+    expect(await botMessages()).toHaveLength(1);
+    expect(await countSentToday()).toBe(0);
   });
 });
 

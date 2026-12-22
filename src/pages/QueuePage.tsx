@@ -72,6 +72,14 @@ export function QueuePage({
     };
   }, []);
 
+  // Ao sair da tela o lote para: sem ela não há botão Parar nem andamento à vista.
+  useEffect(
+    () => () => {
+      stopRef.current = true;
+    },
+    [],
+  );
+
   async function sendBatch(items: QueueSummary["items"]) {
     try {
       setRunning(true);
@@ -175,7 +183,7 @@ export function QueuePage({
                   : progress.state === "SKIPPED"
                     ? `pulada (${progress.detail})`
                     : `falhou (${progress.detail})`}
-            . Mantenha o app aberto.
+            . Mantenha esta tela aberta: sair dela para o envio.
           </p>
         )}
 

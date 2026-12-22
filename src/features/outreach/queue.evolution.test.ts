@@ -15,10 +15,13 @@ vi.mock("../evolution/evolution.client", () => ({
   evolutionSendText: (...a: unknown[]) => sendText(...a),
 }));
 
+import { getSupabase } from "../../lib/supabase";
+import { listUnknownMessages, suppressUnknownMessage } from "../whatsapp/inbox.service";
 import { importCompany } from "../companies/company.service";
 import { saveChannelsRepository } from "../contacts/channels.repository";
 import { suppressCompany } from "../compliance/suppression.service";
 import { createProspect } from "../prospects/prospect.service";
+import { completeTaskRepository } from "../tasks/task.repository";
 import { setSetting } from "../settings/settings.service";
 import { ensureServicesSeed } from "../services/services.service";
 import { loadThread } from "../agent/conversation.service";
@@ -139,7 +142,14 @@ describe("primeiro contato pela Evolution API", () => {
     await inQueue("Clínica Registro", "(65) 99225-0342");
     const [item] = await queue();
 
-    await expect(sendQueueItemViaEvolution({ ...item, taskId: 999_999 }, "Oi", deps())).rejects.toThrow(/FOI enviada, mas o registro falhou/);
+    // a tarefa é fechada por outra janela enquanto a mensagem sai
+    sendText.mockImplementation(async () => {
+      await completeTaskRepository(item.taskId);
+
+      return { id: "wamid-1" };
+    });
+
+    await expect(sendQueueItemViaEvolution(item, "Oi", deps())).rejects.toThrow(/FOI enviada, mas o registro falhou/);
     expect(sendText).toHaveBeenCalledTimes(1);
   });
 });
@@ -238,5 +248,67 @@ describe("envio em lote", () => {
     const { result } = await run(items, deps());
 
     expect(result).toMatchObject({ sent: 1, skipped: 2, failed: 0, stoppedBecause: null });
+  });
+});
+
+describe("nunca repetir nem insistir", () => {
+  const event = (row: Record<string, unknown>) =>
+    getSupabase().from("whatsapp_events").insert({ wamid: `w-${Math.random()}`, phone: "5565992250342", created_at: NOW.toISOString(), ...row });
+
+  it("tarefa já concluída em outra janela: não envia de novo", async () => {
+    await inQueue("Clínica", "(65) 99225-0342");
+    const [item] = await queue();
+    await sendQueueItemViaEvolution(item, "Oi", deps());
+
+    expect(await sendQueueItemViaEvolution(item, "Oi", deps())).toMatchObject({ state: "SKIPPED", reason: expect.stringMatching(/já saiu da fila/) });
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("já saiu mensagem para o número há pouco (mesmo gravado sem o 9): pula", async () => {
+    await inQueue("Clínica", "(65) 99225-0342");
+    const [item] = await queue();
+    await event({ direction: "OUT", status: "sent", phone: "556592250342", body: "Oi", processed: 1 });
+
+    expect(await sendQueueItemViaEvolution(item, "Oi", deps())).toMatchObject({ state: "SKIPPED", reason: expect.stringMatching(/24 horas/) });
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
+  it("um SAIR que chegou e ainda não foi importado vale antes do envio", async () => {
+    await inQueue("Clínica", "(65) 99225-0342");
+    const [item] = await queue();
+    await event({ direction: "IN", status: "received", body: "SAIR", processed: 0 });
+
+    await expect(sendQueueItemViaEvolution(item, "Oi", deps())).rejects.toThrow(/pediu para não ser contatada/);
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
+  it("dois lotes ao mesmo tempo: o segundo é recusado", async () => {
+    await inQueue("A");
+    await inQueue("B");
+    const entries = (await queue()).map((item) => ({ item, text: "Oi" }));
+    const options = { delaySeconds: 1, onProgress: () => undefined, shouldStop: () => false };
+    const first = runEvolutionBatch(entries, options, deps());
+
+    await expect(runEvolutionBatch(entries, options, deps())).rejects.toThrow(/em andamento/);
+    expect((await first).sent).toBe(2);
+  });
+
+  it("envio sem confirmação (demorou demais): o lote para em vez de seguir ou repetir", async () => {
+    await inQueue("A");
+    await inQueue("B");
+    sendText.mockRejectedValue(new Error("A Evolution API demorou demais: a mensagem PODE ter sido enviada."));
+
+    const r = await runEvolutionBatch((await queue()).map((item) => ({ item, text: "Oi" })), { delaySeconds: 1, onProgress: () => undefined, shouldStop: () => false }, deps());
+
+    expect(r.stoppedBecause).toMatch(/PODE ter sido enviada/);
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("pedido de parar de número oculto: avisa em vez de sumir da lista sem suprimir", async () => {
+    await event({ direction: "IN", status: "received", phone: null, body: "SAIR", processed: 2 });
+    const [unknown] = await listUnknownMessages();
+
+    await expect(suppressUnknownMessage(unknown.id)).rejects.toThrow(/não informou o número/);
+    expect(await listUnknownMessages()).toHaveLength(1);
   });
 });

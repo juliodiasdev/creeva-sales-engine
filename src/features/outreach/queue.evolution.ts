@@ -1,8 +1,12 @@
+import { getSupabase, unwrap } from "../../lib/store";
 import { isCompanySuppressed } from "../compliance/suppression.service";
 import { evolutionCheckNumbers, evolutionSendText } from "../evolution/evolution.client";
 import { typingDelayMs } from "../evolution/evolution.api";
 import { getNumberSetting } from "../settings/settings.service";
+import { syncWhatsAppInbox } from "../whatsapp/inbox.service";
+import { phoneVariants } from "../whatsapp/phone";
 import { getWhatsAppProvider } from "../whatsapp/provider";
+import { getTaskRepository } from "../tasks/task.repository";
 
 import { confirmQueueSent, countSentToday, finalizeFirstMessage, isBusinessHours } from "./queue.service";
 import type { QueueItem } from "./queue.service";
@@ -44,6 +48,9 @@ async function assertCanSend(item: QueueItem, now: Date): Promise<void> {
     throw new Error("A Evolution API não é o WhatsApp escolhido em Configurações.");
   }
 
+  // Aplica antes qualquer pedido de parar que chegou e ainda não foi importado.
+  await syncWhatsAppInbox().catch(() => undefined);
+
   if (await isCompanySuppressed(item.companyId)) {
     throw new Error("Esta empresa pediu para não ser contatada.");
   }
@@ -59,6 +66,24 @@ async function assertCanSend(item: QueueItem, now: Date): Promise<void> {
   }
 }
 
+const REPEAT_WINDOW_MS = 24 * 3_600_000;
+
+/** Já saiu mensagem para este número nas últimas 24 h (outro cadastro, outra janela, registro que falhou)? */
+async function alreadyMessaged(number: string, now: Date): Promise<boolean> {
+  const variants = phoneVariants(number);
+  const rows = unwrap(
+    await getSupabase()
+      .from("whatsapp_events")
+      .select("id")
+      .eq("direction", "OUT")
+      .in("phone", [...new Set([number, ...variants, ...variants.map((v) => `55${v}`)])])
+      .gte("created_at", new Date(now.getTime() - REPEAT_WINDOW_MS).toISOString())
+      .limit(1),
+  ) as { id: number }[];
+
+  return rows.length > 0;
+}
+
 /** Envia UMA mensagem da fila pela Evolution API e registra no histórico e no funil. */
 export async function sendQueueItemViaEvolution(
   item: QueueItem,
@@ -71,6 +96,17 @@ export async function sendQueueItemViaEvolution(
 
   if (!number) {
     return { state: "SKIPPED", reason: "Este contato é um link do WhatsApp Business: abra no WhatsApp e envie por lá." };
+  }
+
+  // A tela pode estar desatualizada: a tarefa já foi feita em outra janela?
+  const task = await getTaskRepository(item.taskId);
+
+  if (!task || task.completed_at) {
+    return { state: "SKIPPED", reason: "Este contato já saiu da fila." };
+  }
+
+  if (await alreadyMessaged(number, deps.now())) {
+    return { state: "SKIPPED", reason: "Já saiu uma mensagem para este número nas últimas 24 horas: confira no WhatsApp." };
   }
 
   // Só envia para número que TEM WhatsApp; usa o formato que o WhatsApp devolve (com ou sem o 9).
@@ -114,6 +150,8 @@ export interface BatchResult {
 
 const MAX_CONSECUTIVE_FAILURES = 3;
 
+let batchRunning = false;
+
 /**
  * Envia a lista aprovada, uma por vez, com intervalo aleatório (±40% do informado) entre elas.
  * Para sozinho: botão Parar, 3 falhas seguidas, limite do dia, fim do horário comercial.
@@ -126,6 +164,23 @@ export async function runEvolutionBatch(
     shouldStop: () => boolean;
   },
   deps: BatchDeps = realDeps,
+): Promise<BatchResult> {
+  // Dois lotes ao mesmo tempo dobrariam o ritmo e poderiam repetir mensagens.
+  if (batchRunning) throw new Error("Já existe um envio em lote em andamento.");
+
+  batchRunning = true;
+
+  try {
+    return await sendBatch(entries, options, deps);
+  } finally {
+    batchRunning = false;
+  }
+}
+
+async function sendBatch(
+  entries: { item: QueueItem; text: string }[],
+  options: { delaySeconds: number; onProgress: (p: BatchProgress) => void; shouldStop: () => boolean },
+  deps: BatchDeps,
 ): Promise<BatchResult> {
   const result: BatchResult = { sent: 0, skipped: 0, failed: 0, stoppedBecause: null };
   let consecutiveFailures = 0;
@@ -155,7 +210,7 @@ export async function runEvolutionBatch(
       const detail = err instanceof Error ? err.message : "Erro ao enviar.";
 
       // Estes não passam com o tempo: o lote inteiro para.
-      if (/Limite diário|Fora do horário|lista de não contatar|pediu para não ser contatada|escolhido em Configurações|FOI enviada/i.test(detail)) {
+      if (/Limite diário|Fora do horário|lista de não contatar|pediu para não ser contatada|escolhido em Configurações|FOI enviada|PODE ter sido enviada/i.test(detail)) {
         if (!/pediu para não ser contatada/i.test(detail)) {
           result.stoppedBecause = detail;
           options.onProgress({ ...base, state: "FAILED", detail });

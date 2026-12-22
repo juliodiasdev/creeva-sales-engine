@@ -49,6 +49,20 @@ export async function getConversationRepository(
   ) as Conversation | null;
 }
 
+/** Empresas cuja conversa está com você (o bot pausou). */
+export async function listHandoffCompanyIdsRepository(): Promise<Set<number>> {
+  const rows = await fetchAllPages<{ company_id: number }>((from, to) =>
+    getSupabase()
+      .from("conversations")
+      .select("company_id")
+      .not("handoff_reason", "is", null)
+      .order("id", { ascending: true })
+      .range(from, to) as never,
+  );
+
+  return new Set(rows.map((r) => Number(r.company_id)));
+}
+
 export async function updateConversationRepository(
   conversationId: number,
   fields: Partial<Pick<Conversation, "opted_out" | "handoff_reason">>,

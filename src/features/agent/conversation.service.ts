@@ -18,6 +18,7 @@ import {
   getOrCreateConversationRepository,
   insertMessageRepository,
   listAllMessagesRepository,
+  listHandoffCompanyIdsRepository,
   listMessagesRepository,
   updateConversationRepository,
   updateMessageRepository,
@@ -211,7 +212,7 @@ export interface ConversationSummary {
   stage: ProspectStatus;
   lastBody: string | null;
   lastAt: string | null;
-  /** O contato escreveu por último e ainda não há resposta nossa. */
+  /** O contato escreveu por último, ou o bot respondeu e passou a conversa para você. */
   awaitingReply: boolean;
   hasDraft: boolean;
   optedOut: boolean;
@@ -221,9 +222,10 @@ export interface ConversationSummary {
 export async function listConversationSummaries(): Promise<
   ConversationSummary[]
 > {
-  const [prospects, messages] = await Promise.all([
+  const [prospects, messages, handoffs] = await Promise.all([
     listProspectsRepository(),
     listAllMessagesRepository(),
+    listHandoffCompanyIdsRepository(),
   ]);
 
   const suppressed = await suppressedCompanyIds(
@@ -256,8 +258,13 @@ export async function listConversationSummaries(): Promise<
       stage: p.status,
       lastBody: last?.body ?? null,
       lastAt: last?.created_at ?? null,
-      awaitingReply: last?.direction === "IN" && !closed,
-      hasDraft: list.some((m) => m.status === "DRAFT"),
+      awaitingReply:
+        !closed &&
+        (last?.direction === "IN" ||
+          // Pediu reunião ou valor: o bot respondeu por último, mas quem continua é você.
+          (last?.author === "BOT" && handoffs.has(Number(p.company_id)))),
+      // Rascunho do bot é um envio em andamento, não algo para você aprovar.
+      hasDraft: list.some((m) => m.status === "DRAFT" && m.author !== "BOT"),
       optedOut: suppressed.has(Number(p.company_id)) || p.status === "DO_NOT_CONTACT",
       messageCount: sent.length,
     };

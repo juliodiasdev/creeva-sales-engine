@@ -18,7 +18,8 @@ done
 [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "informe uma tag válida: --tag v2.3.8" >&2; exit 1; }
 
 case "$TAG" in
-  v2.4*|2.4*|latest) echo "AVISO: '$TAG' pode exigir ativação de licença (HTTP 503 LICENSE_REQUIRED). Continue só se for isso que você quer." ; read -r -p "Continuar? (s/N) " ans; [ "${ans:-N}" = "s" ] || exit 1 ;;
+  v2.[0-3].*|2.[0-3].*) ;;
+  *) echo "AVISO: '$TAG' pode exigir ativação de licença (HTTP 503 LICENSE_REQUIRED). Continue só se for isso que você quer." ; read -r -p "Continuar? (s/N) " ans; [ "${ans:-N}" = "s" ] || exit 1 ;;
 esac
 
 PREV="$(grep '^EVOLUTION_TAG=' .env | cut -d= -f2)"

@@ -63,11 +63,15 @@ desatualizados.
 Em **Fila de envio** aparecem os botões **Enviar pela Evolution** (uma) e **Enviar todas** (lote).
 O lote exige confirmação, espera entre as mensagens (padrão ~60 s, varia de 60% a 140%), mostra o
 andamento, tem botão **Parar** e para sozinho: 3 falhas seguidas, limite do dia, fim do horário
-comercial. O app precisa ficar aberto durante o lote.
+comercial. A tela da fila precisa ficar aberta: sair dela para o lote.
 
 Antes de cada envio o app confere: lista de "não contatar" (no app **e** na função), horário
-(segunda a sábado, 8 h às 19 h, Brasília), limite diário (padrão 20) e se o número tem WhatsApp. Número
-sem WhatsApp é pulado e fica na fila.
+(segunda a sábado, 8 h às 19 h, Brasília), limite diário (padrão 20, sem contar as respostas do bot), se
+já saiu mensagem para o mesmo número nas últimas 24 horas e se o número tem WhatsApp. Número sem WhatsApp
+é pulado e fica na fila.
+
+Se a Evolution demorar demais para responder, o app avisa que a mensagem **pode** ter saído e o lote
+para: confira no WhatsApp antes de repetir.
 
 ## 5. O bot de respostas
 
@@ -81,13 +85,17 @@ O que ele faz:
 - Junta mensagens seguidas numa resposta só (espera alguns segundos).
 
 O que ele **não** faz (passa a conversa para você e silencia até você clicar em **Devolver ao bot**):
-- Pedido formal de parar ("pare", "sair", "descadastrar"): suprime a empresa e confirma **uma vez**.
+- Pedido formal de parar ("pare", "sair", "quero sair", "descadastrar"): suprime a empresa e confirma **uma vez**.
 - Algo que parece "não quero" sem as palavras formais.
 - Áudio (pede texto uma vez; no segundo, passa para você), imagem, vídeo, documento.
 - Dúvida de preço, jurídica, irritação, pedido de falar com humano, **aceitar conversar/pedir reunião**.
 - Limite de respostas seguidas (padrão 6), limite diário (padrão 100) ou fora do horário configurado.
+- Mensagem entregue com mais de 6 horas de atraso (o número ficou desconectado e voltou).
 - Empresa em proposta, reunião, cliente ou perdida.
 - Se **você responder pelo celular**, o bot pausa sozinho naquela conversa.
+
+Antes de enviar, o bot confere de novo se você não marcou "não contatar", assumiu a conversa ou o
+desligou enquanto ele escrevia. Voltar o caminho de envio para o WhatsApp oficial também desliga o bot.
 
 Cada mensagem do bot aparece no histórico como **"Bot (respondeu sozinho)"**.
 
@@ -111,6 +119,7 @@ Cada mensagem do bot aparece no histórico como **"Bot (respondeu sozinho)"**.
   chegou.
 - **Formato do envio de texto**: a documentação mostra `textMessage.text`; versões 2.x usam `text`. O app
   manda os dois e, se a API recusar, tenta cada um sozinho.
-- **Número escondido (`@lid`)**: sem o número real o app **não inventa** e a mensagem fica para você.
+- **Número escondido (`@lid`)**: sem o número real o app **não inventa** e a mensagem
+  fica para você em Conversas. Se for um pedido de parar, veja quem é no celular e marque a empresa.
 - **Cabeçalhos do webhook**: não está claro se a Evolution repassa cabeçalhos próprios; por isso o
   segredo vai também na URL (`?secret=`).
