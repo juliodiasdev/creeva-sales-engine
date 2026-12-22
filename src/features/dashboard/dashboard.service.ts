@@ -13,15 +13,16 @@ export interface DashboardMetrics {
   proposals: number;
   won: number;
   lost: number;
-  replyRate: number;
-  meetingRate: number;
-  closeRate: number;
+  /** null = ainda não há base para calcular (divisão por zero): a tela mostra "—", nunca 0%. */
+  replyRate: number | null;
+  meetingRate: number | null;
+  closeRate: number | null;
   pipelineValue: number;
   revenue: number;
-  averageTicket: number;
+  averageTicket: number | null;
 }
 
-const ratio = (a: number, b: number) => (b > 0 ? a / b : 0);
+const ratio = (a: number, b: number): number | null => (b > 0 ? a / b : null);
 
 /** Somente dados reais, calculados do banco. */
 export async function getDashboardMetrics(): Promise<DashboardMetrics> {

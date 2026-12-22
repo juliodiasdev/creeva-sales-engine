@@ -6,9 +6,13 @@ import {
   insertMessageRepository,
 } from "../agent/agent.repository";
 import { confirmOptOut } from "../agent/conversation.service";
-import { getLatestAnalysis, parseBottlenecks } from "../ai/ai.service";
+import { currentBottlenecks, getLatestAnalysis } from "../ai/ai.service";
+import { listSignalsRepository } from "../enrichment/enrichment.repository";
 import type { AiBottleneck } from "../ai/ai.validation";
 import { isCompanySuppressed } from "../compliance/suppression.service";
+import { STATE_LABEL } from "../automation/automation.engine";
+import type { AutomationState } from "../automation/automation.engine";
+import { getPresence } from "../presence/presence.service";
 import { consolidateChannels } from "../contacts/consolidate";
 import { listChannelsRepository } from "../contacts/channels.repository";
 import type { StoredChannel } from "../contacts/channels.repository";
@@ -19,6 +23,11 @@ import {
   rescheduleTaskRepository,
 } from "../tasks/task.repository";
 import { changeProspectStatus, markLost, recordReply } from "../workflow/workflow.service";
+import { listBottleneckFeedback } from "../agent/feedback.repository";
+import type { BottleneckVerdict } from "../agent/feedback.repository";
+
+export type { BottleneckVerdict };
+export { listBottleneckFeedback };
 
 export type CallOutcome =
   | "NO_ANSWER"
@@ -139,7 +148,6 @@ export async function recordCallOutcome(input: CallInput): Promise<void> {
 
 /* ---------- retorno sobre os gargalos (mede a precisão do diagnóstico) ---------- */
 
-export type BottleneckVerdict = "CONFIRMED" | "WRONG" | "UNKNOWN";
 
 export async function saveBottleneckFeedback(
   companyId: number,
@@ -165,19 +173,6 @@ export async function saveBottleneckFeedback(
   );
 }
 
-export async function listBottleneckFeedback(
-  companyId: number,
-): Promise<Map<string, BottleneckVerdict>> {
-  const rows = unwrap(
-    await getSupabase()
-      .from("bottleneck_feedback")
-      .select("title,verdict")
-      .eq("company_id", companyId),
-  ) as { title: string; verdict: BottleneckVerdict }[];
-
-  return new Map(rows.map((r) => [r.title, r.verdict]));
-}
-
 /* ---------- dossiê da ligação ---------- */
 
 export interface CallDossier {
@@ -188,23 +183,40 @@ export interface CallDossier {
   /** Contato principal por tipo (um por canal), para ligar ou abrir o WhatsApp. */
   contacts: StoredChannel[];
   hasDiagnosis: boolean;
+  /**
+   * O que confirmar na conversa sobre automação. "Não encontrado" e "não dá para saber"
+   * entram como PERGUNTA: nunca como afirmação sobre a empresa.
+   */
+  automation: { area: string; state: AutomationState; stateLabel: string; found: string[]; question: string }[];
 }
 
 export async function loadCallDossier(companyId: number): Promise<CallDossier> {
-  const [analysis, channels, feedback] = await Promise.all([
+  const [analysis, channels, feedback, presence, signals] = await Promise.all([
     getLatestAnalysis(companyId),
     listChannelsRepository(companyId),
     listBottleneckFeedback(companyId),
+    getPresence(companyId),
+    listSignalsRepository(companyId),
   ]);
 
   return {
     companyId,
     hasDiagnosis: !!analysis,
     opening: analysis?.outreach_angle ?? null,
-    bottlenecks: parseBottlenecks(analysis).map((b) => ({
+    // Gargalo cuja evidência já não existe nos sinais atuais não é mostrado como real.
+    bottlenecks: currentBottlenecks(analysis, signals.map((s) => s.type)).map((b) => ({
       ...b,
       verdict: feedback.get(b.title) ?? null,
     })),
     contacts: consolidateChannels(channels).main,
+    automation: (presence?.report.automation?.areas ?? [])
+      .filter((a) => a.state !== "NOT_APPLICABLE" && a.state !== "ALREADY")
+      .map((a) => ({
+        area: a.label,
+        state: a.state,
+        stateLabel: STATE_LABEL[a.state],
+        found: a.evidence.map((e) => e.text),
+        question: a.question,
+      })),
   };
 }

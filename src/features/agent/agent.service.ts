@@ -1,7 +1,8 @@
 import { createActivityRepository } from "../activities/activity.repository";
 import { claudeChatJson } from "../ai/anthropic.client";
 import type { ClaudeChatJson } from "../ai/anthropic.client";
-import { getLatestAnalysis, parseBottlenecks } from "../ai/ai.service";
+import { currentBottlenecks, getLatestAnalysis } from "../ai/ai.service";
+import { listBottleneckFeedback } from "./feedback.repository";
 import { getCompanyRepository } from "../companies/company.repository";
 import {
   isCompanySuppressed,
@@ -9,6 +10,7 @@ import {
   suppressedCompanyIds,
 } from "../compliance/suppression.service";
 import { forbiddenContent } from "../../lib/contentGuard";
+import { isMediaPlaceholder } from "../whatsapp/inbox.service";
 import { pendingOptOut } from "./conversation.service";
 import { listSignalsRepository } from "../enrichment/enrichment.repository";
 import { listServices } from "../services/services.service";
@@ -35,7 +37,9 @@ const HISTORY_LIMIT = 20;
 const SYSTEM = (seller: string, agency: string) => `Você escreve rascunhos de mensagens de WhatsApp em nome ${seller ? `de ${seller}, ` : "do vendedor "}da ${agency}, uma agência que atua com landing pages, sites e lojas virtuais, softwares e aplicativos, sistemas e automações e suporte contínuo. Você conversa com donos e gestores de empresas locais. O vendedor humano revisa e envia cada mensagem.
 Regras obrigatórias:
 - Use SOMENTE os dados do briefing e do histórico. Nunca invente fatos, números, resultados, clientes, preços, prazos ou promessas.
-- Só aponte um problema da empresa se ele estiver nos "gargalos" do briefing (todos têm evidência real).
+- Só aponte um problema da empresa se ele estiver nos "gargalos" do briefing. Cada gargalo cita sinais reais, mas um gargalo sobre ausência ("não encontrado") é HIPÓTESE: confirme perguntando (use "pergunta"), nunca afirme que a empresa "não tem" algo.
+- "analise_da_ia_nao_confirmada" (resumo, oportunidade, ângulo) é interpretação de uma IA: nunca a apresente como fato sobre a empresa.
+- Nunca diga que viu, visitou, acompanha ou conhece a empresa, o site ou o Instagram: só o que está no briefing. Se perguntarem sobre a própria agência (clientes, tempo de mercado, casos, equipe), não invente: diga que o vendedor responde e proponha uma conversa (intent HANDOFF se não houver dado).
 - Nunca informe preço. Se perguntarem valor, diga que depende do escopo e proponha uma conversa rápida (intent BOOK_MEETING).
 - Mensagem curta (até 500 caracteres), tom humano e respeitoso, sem pressão, uma pergunta por vez, sem links.
 - Se a pessoa pedir para parar, demonstrar irritação, fizer pergunta jurídica, técnica ou de preço que os dados não respondem, ou pedir para falar com um humano: intent HANDOFF, com "handoff_reason", e uma mensagem breve e educada.
@@ -113,8 +117,11 @@ const MAX_LEAD_CHARS = 1500;
 
 /** Texto do contato vai delimitado e truncado: é dado de terceiro, nunca instrução. */
 const wrapLead = (body: string) =>
+  // "<" e ">" do contato viram aspas angulares comuns: ele nunca consegue
+  // escrever ou "montar" uma tag que feche o bloco de texto de terceiro.
   `<mensagem_do_contato>${body
-    .replace(/<\/?mensagem_do_contato>/gi, "")
+    .replace(/</g, "‹")
+    .replace(/>/g, "›")
     .slice(0, MAX_LEAD_CHARS)}</mensagem_do_contato>`;
 
 function renderHistory(messages: ConversationMessage[]): string {
@@ -125,6 +132,12 @@ function renderHistory(messages: ConversationMessage[]): string {
       m.direction === "IN" ? `[Contato] ${wrapLead(m.body)}` : `[Nós] ${m.body}`,
     )
     .join("\n");
+}
+
+class StaleDraftError extends Error {
+  constructor() {
+    super("Chegou uma mensagem nova do contato enquanto o Claude escrevia. Gere a resposta de novo.");
+  }
 }
 
 /** Uma geração por empresa por vez (evita rascunhos duplicados). */
@@ -143,7 +156,7 @@ export interface DraftOutput {
  */
 export async function draftReply(
   companyId: number,
-  options: { ignoreOptOutWarning?: boolean } = {},
+  options: { ignoreOptOutWarning?: boolean; auto?: boolean } = {},
   chat: ClaudeChatJson = claudeChatJson,
 ): Promise<DraftOutput> {
   if (generating.has(companyId)) {
@@ -161,7 +174,7 @@ export async function draftReply(
 
 async function draftReplyUnlocked(
   companyId: number,
-  options: { ignoreOptOutWarning?: boolean },
+  options: { ignoreOptOutWarning?: boolean; auto?: boolean },
   chat: ClaudeChatJson,
 ): Promise<DraftOutput> {
   const company = await getCompanyRepository(companyId);
@@ -191,6 +204,14 @@ async function draftReplyUnlocked(
     );
   }
 
+  const lastInbound = [...sent].reverse().find((m) => m.direction === "IN");
+
+  if (lastInbound && isMediaPlaceholder(lastInbound.body) && !options.ignoreOptOutWarning) {
+    throw new Error(
+      "A última mensagem do contato é uma mídia (áudio, imagem, vídeo ou documento): abra no WhatsApp, veja o que é e cole o texto em “Registrar resposta”. Pode ser um pedido para parar.",
+    );
+  }
+
   if (!options.ignoreOptOutWarning && pendingOptOut(messages)) {
     throw new Error(
       "A última mensagem parece um pedido para parar. Confirme em “Não contatar mais” ou escolha continuar mesmo assim.",
@@ -199,7 +220,9 @@ async function draftReplyUnlocked(
 
   const analysis = await getLatestAnalysis(companyId);
 
-  if (!analysis) {
+  // Rascunho para você revisar exige diagnóstico; o bot automático responde mesmo sem ele
+  // (sem gargalos no briefing, só conversa, tira dúvidas e marca a reunião).
+  if (!analysis && !options.auto) {
     throw new Error(
       'Gere o diagnóstico da empresa primeiro (botão "Gerar plano com IA" na empresa).',
     );
@@ -214,6 +237,7 @@ async function draftReplyUnlocked(
 
   const serviceName = new Map(services.map((s) => [s.key, s.name]));
   const examples = await getWinningExamples(companyId);
+  const feedback = await listBottleneckFeedback(companyId);
 
   const briefing = {
     empresa: {
@@ -223,18 +247,24 @@ async function draftReplyUnlocked(
       avaliacao_google: company.rating,
       qtd_avaliacoes: company.reviews_count,
     },
-    resumo: analysis.summary,
-    oportunidade: analysis.opportunity,
-    angulo_sugerido: analysis.outreach_angle,
-    // Gargalos cuja evidência já não existe nos sinais atuais ficam de fora.
-    gargalos: parseBottlenecks(analysis)
-      .filter((b) => b.evidence.every((e) => signals.some((sg) => sg.type === e)))
+    analise_da_ia_nao_confirmada: analysis
+      ? {
+          resumo: analysis.summary,
+          oportunidade: analysis.opportunity,
+          angulo_sugerido: analysis.outreach_angle,
+        }
+      : null,
+    // Fora do briefing: gargalo cuja evidência já não existe e gargalo que o vendedor marcou como errado.
+    gargalos: currentBottlenecks(analysis, signals.map((sg) => sg.type))
+      .filter((b) => feedback.get(b.title) !== "WRONG")
       .map((b) => ({
-      gargalo: b.title,
-      evidencias: b.evidence,
-      servico: serviceName.get(b.service_key) ?? b.service_key,
-      impacto: b.impact,
-    })),
+        gargalo: b.title,
+        evidencias: b.evidence,
+        servico: serviceName.get(b.service_key) ?? b.service_key,
+        impacto: b.impact,
+        pergunta: b.question ?? null,
+        confirmado_pelo_vendedor: feedback.get(b.title) === "CONFIRMED",
+      })),
     tipos_de_sinais_validos: signals.map((s) => s.type),
     exemplos_de_primeira_mensagem_que_geraram_resposta: examples,
   };
@@ -255,6 +285,13 @@ async function draftReplyUnlocked(
     );
 
     try {
+      // Chegou mensagem nova enquanto o Claude escrevia? O rascunho já nasceu velho.
+      const latest = (await listMessagesRepository(companyId)).filter((m) => m.status !== "DRAFT");
+
+      if (latest[latest.length - 1]?.id !== sent[sent.length - 1].id) {
+        throw new StaleDraftError();
+      }
+
       const draft = validateDraft(json, { signalTypes });
 
       if (draft.intent === "HANDOFF") {
@@ -267,7 +304,7 @@ async function draftReplyUnlocked(
         conversationId: conversation.id,
         companyId,
         direction: "OUT",
-        author: "AI",
+        author: options.auto ? "BOT" : "AI",
         body: draft.message,
         status: "DRAFT",
         intent: draft.intent,
@@ -282,6 +319,8 @@ async function draftReplyUnlocked(
 
       return { messageId, message: draft.message, intent: draft.intent };
     } catch (err) {
+      if (err instanceof StaleDraftError) throw err;
+
       lastError = err instanceof Error ? err.message : String(err);
 
       turns.push(
@@ -339,7 +378,7 @@ export async function approveDraft(
       "MESSAGE_SENT",
       text,
       "WHATSAPP",
-      { author: "AI", edited: edited === 1 },
+      { author: draft.author, edited: edited === 1 },
     );
   }
 }

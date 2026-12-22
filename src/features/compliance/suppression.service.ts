@@ -112,6 +112,25 @@ export async function suppressCompany(
   return rows.length;
 }
 
+/** Suprime um telefone avulso (ex.: quem pediu para parar mas não é de nenhuma empresa cadastrada). */
+export async function suppressPhone(
+  variants: string[],
+  reason: string,
+): Promise<void> {
+  const values = [...new Set(variants.map((v) => v.trim()).filter(Boolean))];
+
+  if (values.length === 0) return;
+
+  unwrap(
+    await getSupabase()
+      .from("suppressions")
+      .upsert(
+        values.map((value) => ({ kind: "PHONE", value, reason })),
+        { onConflict: "kind,value", ignoreDuplicates: true },
+      ),
+  );
+}
+
 /** A empresa (por qualquer identificador) está na lista de supressão? */
 export async function isCompanySuppressed(
   companyId: number,
@@ -175,15 +194,18 @@ export async function suppressedCompanyIds(
  * apenas alerta (SOFT_NO) para o vendedor decidir.
  */
 const HARD_STOP =
-  /\b(descadastr\w*|me (tire|tira|retire|retira|remova|remove|exclua|exclui) da lista|sair da lista|(pare|parem|para) de (me |nos )?(mandar|enviar|chamar|ligar|escrever|incomodar|procurar)|n[ãa]o (me |nos )?(chame|chamem|mande|mandem|envie|enviem|ligue|liguem|escreva|escrevam|procure|procurem|incomode|incomodem)( mais)?|(j[áa] )?pedi (pra|para) (voc[êe]s? )?parar|nunca mais (me |nos )?(escreva|mande|envie|chame|ligue)|chega de (mensage(m|ns)|liga[çc][õo]es|contatos?)|n[ãa]o (quero|desejo) (mais )?(receber|mensage(m|ns)|contato)|(me |nos )?deixa(m)? (a gente |eu )?em paz|tir[ea] (o |meu |o meu )(n[úu]mero|contato))/i;
+  /\b(descadastr\w*|me (tire|tira|retire|retira|remova|remove|exclua|exclui) (da|dessa|desta|de sua) (sua )?lista|sair (da|dessa|desta) (sua )?lista|(pare|parem|para) de (me |nos )?(mandar|enviar|chamar|ligar|escrever|incomodar|procurar)|n[ãa]o (me |nos )?(chame|chamem|mande|mandem|envie|enviem|ligue|liguem|escreva|escrevam|procure|procurem|incomode|incomodem)( mais)?|(j[áa] )?pedi (pra|para) (voc[êe]s? )?parar|nunca mais (me |nos )?(escreva|mande|envie|chame|ligue)|chega de (mensage(m|ns)|liga[çc][õo]es|contatos?)|n[ãa]o (quero|desejo) (mais )?(receber|mensage(m|ns)|contato)|(me |nos )?deixa(m)? (a gente |eu )?em paz|tir[ea] (o |meu |o meu )(n[úu]mero|contato))/i;
 
-/** Respostas curtas e inequívocas ("PARE", "SAIR"). */
+/**
+ * Respostas curtas e inequívocas ("PARE", "SAIR"), inclusive com cortesia em volta ("Sair, por
+ * favor", "quero sair"): a 1ª mensagem convida a responder SAIR, então toda variação precisa valer.
+ */
 const HARD_STOP_SHORT =
-  /^\s*(pare|parar|parem|chega|sair|stop|cancelar|descadastrar)\W*$/i;
+  /^\W*((ol[áa]|oi|bom dia|boa tarde|boa noite)\W+)?((por favor|favor)\W+)?((eu )?(quero|desejo|prefiro|gostaria de) (sair|parar)|pare|parar|parem|chega|sair|stop|cancelar|descadastrar)(\W+(por favor|por gentileza|pfv?r?|obrigad[oa]|obg|grat[oa]))*\W*$/i;
 
 /** Recusa ou possível pedido de parar: alerta e bloqueio do rascunho, sem supressão automática. */
 const SOFT_NO =
-  /\b(n[ãa]o (quero|tenho interesse|precisamos|precisa mandar)|sem interesse|agora n[ãa]o|j[áa] tenho (site|sistema|fornecedor)|pode parar|podem parar|para com isso|pare\b|parar de|spam|denunci\w*|lgpd|bloque(ar|ei|ando)|n[ãa]o precisa (mais )?(mandar|enviar))/i;
+  /\b(n[ãa]o (quero|tenho interesse|precisamos|precisa mandar)|sem interesse|agora n[ãa]o|j[áa] tenho (site|sistema|fornecedor)|pode parar|podem parar|para com isso|pare\b|parar de|spam|denunci\w*|lgpd|bloque(ar|ei|ando)|n[ãa]o precisa (mais )?(mandar|enviar)|sair\b|(remov|retir|tir|exclu|apag)\w* .{0,30}\b(lista|n[úu]mero|contato|cadastro)\b)/i;
 
 const norm = (text: string) => text.normalize("NFC");
 

@@ -18,16 +18,40 @@ export type SettingKey =
   | "company_name"
   | "openai_model"
   | "anthropic_model"
+  | "openai_search_model"
   | "daily_last_run"
-  | "data_repairs";
+  | "daily_send_limit"
+  | "data_repairs"
+  // WhatsApp: qual caminho de envio e como o bot automático se comporta
+  | "whatsapp_provider"
+  | "bot_auto_reply"
+  | "bot_max_replies"
+  | "bot_daily_limit"
+  | "bot_hours_start"
+  | "bot_hours_end"
+  | "bot_disclosure"
+  | "bot_optout_confirm"
+  | "evolution_batch_delay";
 
 export const DEFAULTS: Partial<Record<SettingKey, string>> = {
   follow_up_delay_days: "2",
   proposal_follow_up_days: "3",
   min_score: "50",
+  daily_send_limit: "20",
   company_name: "Creava Digital",
   openai_model: "gpt-4o-mini",
   anthropic_model: "claude-sonnet-5-5",
+  openai_search_model: "gpt-4o-mini",
+  whatsapp_provider: "META",
+  // O bot começa DESLIGADO: você liga quando estiver pronto.
+  bot_auto_reply: "0",
+  bot_max_replies: "6",
+  bot_daily_limit: "100",
+  bot_hours_start: "0",
+  bot_hours_end: "24",
+  bot_disclosure: "1",
+  bot_optout_confirm: "1",
+  evolution_batch_delay: "60",
 };
 
 export function isSecret(key: string): boolean {

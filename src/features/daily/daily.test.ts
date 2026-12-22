@@ -174,6 +174,21 @@ describe("resultado da ligação", () => {
 });
 
 describe("retorno sobre os gargalos", () => {
+  it("gargalo cuja evidência não existe mais nos sinais não aparece como real", async () => {
+    const companyId = await qualified("Clínica Velha", 70);
+    await getSupabase().from("ai_analyses").insert({
+      company_id: companyId, summary: "s", main_problem: "p", opportunity: "o",
+      recommended_offer: "r", outreach_angle: "a", confidence: 0.5,
+      bottlenecks: JSON.stringify([
+        { title: "Sem banners no Instagram", evidence: ["NO_BANNERS"], service_key: "DESIGN_SOCIAL", impact: "i", confidence: 0.8 },
+        { title: "Sem cadeado", evidence: ["NO_HTTPS"], service_key: "SITE_LOJA", impact: "i", confidence: 0.8 },
+      ]),
+    });
+    await getSupabase().from("signals").insert({ company_id: companyId, type: "NO_HTTPS", evidence: "e", source: "WEBSITE", confidence: 0.9 });
+
+    expect((await loadCallDossier(companyId)).bottlenecks.map((b) => b.title)).toEqual(["Sem cadeado"]);
+  });
+
   it("guarda o veredito, mostra no dossiê e alimenta a precisão por sinal", async () => {
     const companyId = await qualified("Clínica", 70);
     await getSupabase().from("ai_analyses").insert({
@@ -184,6 +199,11 @@ describe("retorno sobre os gargalos", () => {
         { title: "Site sem cadeado", evidence: ["NO_HTTPS"], service_key: "SITE_LOJA", impact: "i", confidence: 0.7 },
       ]),
     });
+
+    await getSupabase().from("signals").insert([
+      { company_id: companyId, type: "NO_CLEAR_CTA", evidence: "e", source: "WEBSITE", confidence: 0.7 },
+      { company_id: companyId, type: "NO_HTTPS", evidence: "e", source: "WEBSITE", confidence: 0.9 },
+    ]);
 
     let dossier = await loadCallDossier(companyId);
     expect(dossier).toMatchObject({ hasDiagnosis: true, opening: "Ângulo sugerido" });

@@ -62,7 +62,9 @@ export const SOURCE_LABEL: Record<string, string> = {
   GOOGLE_PLACES: "Google",
   WEBSITE: "Site da empresa",
   MANUAL: "Cadastro manual",
+  AI_SEARCH: "Busca com IA (aprovado por você)",
   CNPJ: "CNPJ",
+  VISUAL_REVIEW: "Revisão visual (conferida por você)",
 };
 
 export const SIGNAL_LABEL: Record<string, string> = {
@@ -72,10 +74,18 @@ export const SIGNAL_LABEL: Record<string, string> = {
   NO_CLEAR_CTA: "Sem botão de ação claro",
   NO_FORM: "Sem formulário de contato",
   OUTDATED_COPYRIGHT: "Site desatualizado",
-  LOW_REVIEWS: "Poucas avaliações",
+  LOW_REVIEWS: "Avaliações fracas no Google (poucas ou nota baixa)",
   BROKEN_LINK: "Site fora do ar",
   WEAK_CONVERSION_PATH: "Caminho até o contato fraco",
   NO_MOBILE_SIGNAL: "Pode não funcionar bem no celular",
+  DATED_SITE: "Site com visual datado",
+  LEGACY_CODE: "Site com código antigo",
+  WEAK_SITE_BANNER: "Banner principal do site fraco ou ausente",
+  SLOW_SITE: "Site lento no celular",
+  NO_BANNERS: "Instagram sem banners ou artes",
+  OLD_BANNERS: "Instagram com banners antigos ou amadores",
+  WEAK_SOCIAL_PROFILE: "Perfil fraco nas redes",
+  AUTOMATION_GAP: "Automação não encontrada (a confirmar)",
 };
 
 export const SCORE_DIMENSION_LABEL: Record<string, string> = {

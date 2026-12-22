@@ -1,4 +1,4 @@
-import { forbiddenContent } from "../../lib/contentGuard";
+import { claimsResearch, forbiddenContent } from "../../lib/contentGuard";
 import { DRAFT_INTENTS } from "./agent.types";
 import type { DraftIntent } from "./agent.types";
 
@@ -55,6 +55,12 @@ export function validateDraft(
     : [];
 
   const invalid = evidence.filter((t) => !ctx.signalTypes.includes(t));
+
+  if (evidence.length === 0 && claimsResearch(message)) {
+    throw new Error(
+      "A mensagem diz que pesquisou, visitou ou conhece a empresa sem citar evidência: reescreva sem afirmar isso.",
+    );
+  }
 
   if (invalid.length > 0) {
     throw new Error(`A IA citou evidência inexistente: ${invalid.join(", ")}.`);

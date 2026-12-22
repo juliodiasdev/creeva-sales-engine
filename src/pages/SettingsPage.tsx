@@ -18,6 +18,8 @@ import { runDiagnostics } from "../features/diagnostics/diagnostics.service";
 import type { DiagnosticStep } from "../features/diagnostics/diagnostics.service";
 
 import { testOpenAiConnection } from "../features/ai/openai.client";
+import { EvolutionPanel } from "../features/evolution/EvolutionPanel";
+import { WhatsAppPanel } from "../features/whatsapp/WhatsAppPanel";
 import { testClaudeConnection } from "../features/ai/anthropic.client";
 
 import {
@@ -43,9 +45,11 @@ const FIELDS: [SettingKey, string, string][] = [
   ["default_state", "UF padrão", "MT"],
   ["preferred_segments", "Segmentos preferidos (separados por vírgula)", "odontologia, advocacia"],
   ["min_score", "Pontuação mínima para qualificar", "50"],
+  ["daily_send_limit", "Limite de mensagens enviadas por dia", "20"],
   ["follow_up_delay_days", "Dias até o retorno (follow-up)", "2"],
   ["proposal_follow_up_days", "Dias até o retorno da proposta", "3"],
   ["openai_model", "Modelo OpenAI", "gpt-4o-mini"],
+  ["openai_search_model", "Modelo OpenAI para busca na web (enriquecimento)", "gpt-4o-mini"],
   ["anthropic_model", "Modelo Claude (conversas)", "claude-sonnet-5-5"],
 ];
 
@@ -363,6 +367,10 @@ export function SettingsPage() {
         {message && <p className="muted">{message}</p>}
         <ErrorMessage message={error} />
       </section>
+
+      <WhatsAppPanel />
+
+      <EvolutionPanel />
 
       <section className="panel">
         <div className="panel-title">

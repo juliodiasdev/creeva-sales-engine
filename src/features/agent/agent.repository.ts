@@ -49,6 +49,20 @@ export async function getConversationRepository(
   ) as Conversation | null;
 }
 
+/** Empresas cuja conversa está com você (o bot pausou). */
+export async function listHandoffCompanyIdsRepository(): Promise<Set<number>> {
+  const rows = await fetchAllPages<{ company_id: number }>((from, to) =>
+    getSupabase()
+      .from("conversations")
+      .select("company_id")
+      .not("handoff_reason", "is", null)
+      .order("id", { ascending: true })
+      .range(from, to) as never,
+  );
+
+  return new Set(rows.map((r) => Number(r.company_id)));
+}
+
 export async function updateConversationRepository(
   conversationId: number,
   fields: Partial<Pick<Conversation, "opted_out" | "handoff_reason">>,
@@ -71,6 +85,8 @@ export async function insertMessageRepository(input: {
   intent?: DraftIntent | null;
   model?: string | null;
   evidenceUsed?: string[];
+  /** Horário real da mensagem (ex.: o da Meta), quando diferente de "agora". */
+  createdAt?: string;
 }): Promise<number> {
   const row = unwrap(
     await getSupabase()
@@ -87,6 +103,7 @@ export async function insertMessageRepository(input: {
         evidence_used: input.evidenceUsed
           ? JSON.stringify(input.evidenceUsed)
           : null,
+        ...(input.createdAt ? { created_at: input.createdAt } : {}),
       })
       .select("id")
       .single(),

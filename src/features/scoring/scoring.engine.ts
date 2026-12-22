@@ -29,6 +29,14 @@ const NEED_WEIGHTS: Record<SignalType, number> = {
   OUTDATED_COPYRIGHT: 4,
   NO_FORM: 3,
   LOW_REVIEWS: 4,
+  NO_BANNERS: 6,
+  DATED_SITE: 5,
+  WEAK_SOCIAL_PROFILE: 4,
+  SLOW_SITE: 4,
+  OLD_BANNERS: 3,
+  WEAK_SITE_BANNER: 3,
+  LEGACY_CODE: 4,
+  AUTOMATION_GAP: 3,
 };
 
 const cap = (n: number) => Math.max(0, Math.min(25, n));
@@ -107,13 +115,13 @@ export function computeScore(input: ScoringInput): ScoreResult {
       ["Google Analytics", "Meta Pixel"].includes(t),
     )
   ) {
-    intent += add("INTENT", 10, "Usa ferramentas de tráfego/mensuração (investe em marketing)");
+    intent += add("INTENT", 10, "O site carrega Google Analytics ou Meta Pixel (mede visitas ou anúncios)");
   }
   if (facts?.copyrightYear && facts.copyrightYear >= year - 1) {
-    intent += add("INTENT", 5, "Site com manutenção recente");
+    intent += add("INTENT", 5, `Rodapé do site mostra ${facts.copyrightYear}`);
   }
   if (facts && Object.keys(facts.socialLinks).length > 0) {
-    intent += add("INTENT", 5, "Presença ativa em redes sociais");
+    intent += add("INTENT", 5, "O site tem link para redes sociais");
   }
 
   fit = cap(fit);

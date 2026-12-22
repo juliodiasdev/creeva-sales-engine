@@ -23,6 +23,20 @@ import { channelOpenUrl } from "../features/contacts/channels.engine";
 import { consolidateChannels } from "../features/contacts/consolidate";
 import { listChannelsRepository } from "../features/contacts/channels.repository";
 import type { StoredChannel } from "../features/contacts/channels.repository";
+import {
+  countFailedMessages,
+  dismissDeliveryFailure,
+  dismissUnknownMessage,
+  listDeliveryFailures,
+  listUnknownMessages,
+  retryFailedMessages,
+  suppressUnknownMessage,
+  syncWhatsAppInbox,
+} from "../features/whatsapp/inbox.service";
+import type { DeliveryFailure, UnknownMessage } from "../features/whatsapp/inbox.service";
+import { resumeBot } from "../features/bot/bot.service";
+import { describeSendTarget, sendDraftViaWhatsApp } from "../features/whatsapp/send.service";
+import { getWhatsAppStatus, isWhatsAppReady } from "../features/whatsapp/whatsapp.client";
 import { STATUS_LABEL } from "../features/prospects/prospect.labels";
 
 import { ErrorMessage } from "../components/ErrorMessage";
@@ -66,8 +80,46 @@ export function ConversationsPage({
     }
   }, []);
 
+  const [waReady, setWaReady] = useState(false);
+  const [unknown, setUnknown] = useState<UnknownMessage[]>([]);
+  const [failed, setFailed] = useState(0);
+  const [deliveryFailures, setDeliveryFailures] = useState<DeliveryFailure[]>([]);
+  // Sobe quando chegam mensagens novas: a conversa aberta recarrega sozinha.
+  const [syncTick, setSyncTick] = useState(0);
+
+  // Traz as respostas recebidas pelo WhatsApp oficial (a cada minuto com a tela aberta).
   useEffect(() => {
-    void refresh();
+    let cancelled = false;
+
+    async function tick() {
+      try {
+        const result = await syncWhatsAppInbox();
+
+        if (result.imported > 0) setSyncTick((t) => t + 1);
+
+        setUnknown(await listUnknownMessages());
+        setFailed(await countFailedMessages());
+        setDeliveryFailures(await listDeliveryFailures());
+      } catch {
+        // sem WhatsApp configurado: nada a sincronizar
+      }
+
+      // Falha passageira ao consultar o estado não esconde o botão de envio para sempre.
+      if (!cancelled) {
+        void getWhatsAppStatus().then((st) => !cancelled && setWaReady(isWhatsAppReady(st)));
+      }
+
+      if (!cancelled) await refresh();
+    }
+
+    void tick();
+
+    const timer = setInterval(() => void tick(), 60_000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [refresh]);
 
   const visible = useMemo(
@@ -134,7 +186,7 @@ export function ConversationsPage({
                 <strong>{i.companyName}</strong>
                 <small>
                   {STATUS_LABEL[i.stage]}
-                  {i.awaitingReply ? " · respondeu, aguardando você" : ""}
+                  {i.awaitingReply ? " · aguardando você" : ""}
                   {i.hasDraft ? " · rascunho pronto" : ""}
                   {i.optedOut ? " · não contatar" : ""}
                 </small>
@@ -142,6 +194,86 @@ export function ConversationsPage({
                   {i.lastBody ? i.lastBody.slice(0, 70) : "Sem mensagens ainda"}
                 </small>
               </button>
+            ))}
+          </div>
+        )}
+
+        {failed > 0 && (
+          <div className="warn-box">
+            <strong>{failed} mensagem(ns) recebida(s) não puderam ser importadas.</strong>
+            <div className="outreach-actions">
+              <button
+                type="button"
+                onClick={() =>
+                  void retryFailedMessages().then(async () => {
+                    setFailed(await countFailedMessages());
+                    void refresh();
+                  })
+                }
+              >
+                Tentar de novo
+              </button>
+            </div>
+          </div>
+        )}
+
+        {deliveryFailures.length > 0 && (
+          <div className="warn-box">
+            <strong>Mensagens que o WhatsApp não entregou ({deliveryFailures.length})</strong>
+            {deliveryFailures.map((d) => (
+              <p key={d.id}>
+                <small className="muted">{d.phone ? `+${d.phone}` : "número não informado"}</small> {d.reason ?? "Falha na entrega."}{" "}
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={() =>
+                    void dismissDeliveryFailure(d.id).then(async () =>
+                      setDeliveryFailures(await listDeliveryFailures()),
+                    )
+                  }
+                >
+                  Dispensar
+                </button>
+              </p>
+            ))}
+          </div>
+        )}
+
+        {unknown.length > 0 && (
+          <div className="warn-box">
+            <strong>Mensagens fora da abordagem ({unknown.length})</strong>
+            {unknown.map((u) => (
+              <p key={u.id}>
+                <small className="muted">
+                  {u.phone ? `+${u.phone}` : "número oculto pelo WhatsApp"}
+                  {u.name ? ` · ${u.name}` : ""}
+                  {u.company_name ? ` · ${u.company_name} (ainda não está em abordagem)` : " · número sem empresa"}
+                </small>
+                <br />
+                {u.body}{" "}
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={() =>
+                    void dismissUnknownMessage(u.id).then(async () =>
+                      setUnknown(await listUnknownMessages()),
+                    )
+                  }
+                >
+                  Dispensar
+                </button>{" "}
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={() =>
+                    void suppressUnknownMessage(u.id)
+                      .then(async () => setUnknown(await listUnknownMessages()))
+                      .catch((err) => setError(errorMessage(err, "Não foi possível suprimir o número.")))
+                  }
+                >
+                  Pediu para parar
+                </button>
+              </p>
             ))}
           </div>
         )}
@@ -154,6 +286,8 @@ export function ConversationsPage({
             summary={current}
             texts={texts}
             setText={setText}
+            waReady={waReady}
+            reloadKey={syncTick}
             onChanged={() => void refresh()}
             onOpenCompany={onOpenCompany}
           />
@@ -174,9 +308,13 @@ function ThreadView({
   summary,
   texts,
   setText,
+  waReady,
+  reloadKey,
   onChanged,
   onOpenCompany,
 }: {
+  waReady: boolean;
+  reloadKey: number;
   summary: ConversationSummary;
   texts: Record<string, string>;
   setText: (key: string, value: string) => void;
@@ -187,6 +325,7 @@ function ThreadView({
   const [thread, setThread] = useState<Thread | null>(null);
   const [analysis, setAnalysis] = useState<StoredAnalysis | null>(null);
   const [channels, setChannels] = useState<StoredChannel[]>([]);
+  const [target, setTarget] = useState<{ to: string | null; windowOpen: boolean } | null>(null);
   const incoming = texts[`incoming:${companyId}`] ?? "";
   const manual = texts[`manual:${companyId}`] ?? "";
   const setIncoming = (v: string) => setText(`incoming:${companyId}`, v);
@@ -199,12 +338,14 @@ function ThreadView({
   const load = useCallback(async () => {
     try {
       setError("");
-      const [t, a, ch] = await Promise.all([
+      const [t, a, ch, tg] = await Promise.all([
         loadThread(companyId),
         getLatestAnalysis(companyId),
         listChannelsRepository(companyId),
+        describeSendTarget(companyId).catch(() => null),
       ]);
 
+      setTarget(tg);
       setThread(t);
       setAnalysis(a);
       setChannels(ch);
@@ -213,9 +354,10 @@ function ThreadView({
     }
   }, [companyId]);
 
+  // Recarrega quando chega mensagem nova (sync) ou quando o resumo da conversa muda.
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, reloadKey, summary.lastAt, summary.messageCount]);
 
   const messageCount = thread?.messages.length ?? 0;
 
@@ -228,11 +370,12 @@ function ThreadView({
       setBusy(name);
       setError("");
       await fn();
-      await load();
-      onChanged();
     } catch (err) {
       setError(errorMessage(err, "Não foi possível concluir a ação."));
     } finally {
+      // Recarrega mesmo quando falhou: o rascunho pode já ter mudado.
+      await load();
+      onChanged();
       setBusy("");
     }
   }
@@ -242,7 +385,7 @@ function ThreadView({
   }
 
   const messages = thread.messages;
-  const draft = [...messages].reverse().find((m) => m.status === "DRAFT");
+  const draft = [...messages].reverse().find((m) => m.status === "DRAFT" && m.author !== "BOT");
   const sent = messages.filter((m) => m.status !== "DRAFT");
   const awaiting = sent.length > 0 && sent[sent.length - 1].direction === "IN";
   const bottlenecks = parseBottlenecks(analysis);
@@ -305,6 +448,22 @@ function ThreadView({
           </div>
         )}
 
+        {thread.conversation?.handoff_reason && !blocked && (
+          <div className="warn-box">
+            <strong>Conversa com você, o bot está pausado.</strong> {thread.conversation.handoff_reason}
+            <div className="outreach-actions">
+              <button
+                type="button"
+                className="secondary"
+                disabled={!!busy}
+                onClick={() => void run("resume", () => resumeBot(companyId))}
+              >
+                Devolver ao bot
+              </button>
+            </div>
+          </div>
+        )}
+
         {thread.optOutSuspected && !blocked && (
           <div className="warn-box">
             <strong>A última mensagem parece um pedido para parar.</strong>
@@ -343,9 +502,15 @@ function ThreadView({
           messages
             .filter((m) => m.status !== "DRAFT")
             .map((m) => (
-              <div key={m.id} className={m.direction === "IN" ? "bubble in" : "bubble out"}>
+              <div key={m.id} className={m.direction === "IN" ? "bubble in" : m.author === "BOT" ? "bubble out bot" : "bubble out"}>
                 <small>
-                  {m.direction === "IN" ? "Contato" : m.author === "AI" ? "Você (rascunho do Claude)" : "Você"}
+                  {m.direction === "IN"
+                    ? "Contato"
+                    : m.author === "BOT"
+                      ? "Bot (respondeu sozinho)"
+                      : m.author === "AI"
+                        ? "Você (rascunho do Claude)"
+                        : "Você"}
                   {" · "}
                   {formatDateTime(m.created_at)}
                 </small>
@@ -378,6 +543,16 @@ function ThreadView({
             onChange={(e) => setText(draftKey(draft.id), e.target.value)}
           />
 
+          <p className="muted small">
+            {!waReady
+              ? "WhatsApp não conectado: envie manualmente e use “Já enviei (por fora)”."
+              : !target?.to
+                ? "Esta empresa não tem WhatsApp cadastrado."
+                : target.windowOpen
+                  ? `O botão “Enviar pelo WhatsApp” envia para +${target.to}.`
+                  : "Janela de 24 horas fechada: a pessoa não escreveu no WhatsApp oficial nas últimas 24h. Envie manualmente (a Evolution API não tem essa janela)."}
+          </p>
+
           <div className="outreach-actions">
             {whatsapp && (
               <button
@@ -393,8 +568,25 @@ function ThreadView({
               </button>
             )}
 
+            {waReady && target?.windowOpen && target.to && (
+              <button
+                type="button"
+                disabled={!!busy}
+                onClick={() => {
+                  if (!window.confirm(`Enviar esta mensagem agora para +${target.to} (${summary.companyName})?`)) return;
+
+                  void run("send", async () => {
+                    await sendDraftViaWhatsApp(draft.id, texts[draftKey(draft.id)] ?? draft.body);
+                  });
+                }}
+              >
+                {busy === "send" ? "Enviando…" : "Enviar pelo WhatsApp"}
+              </button>
+            )}
+
             <button
               type="button"
+              className={waReady && target?.windowOpen ? "secondary" : undefined}
               disabled={!!busy}
               onClick={() =>
                 void run("approve", () =>
@@ -402,7 +594,7 @@ function ThreadView({
                 )
               }
             >
-              Já enviei
+              Já enviei (por fora)
             </button>
 
             <button

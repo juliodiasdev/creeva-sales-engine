@@ -71,8 +71,22 @@ export function matchServices(input: {
   if (has("NO_MOBILE_SIGNAL")) add("SITE_LOJA", 3, evidence("NO_MOBILE_SIGNAL"), "NO_MOBILE_SIGNAL");
   if (has("OUTDATED_COPYRIGHT")) {
     add("SITE_LOJA", 2, evidence("OUTDATED_COPYRIGHT"), "OUTDATED_COPYRIGHT");
-    add("SUPORTE", 3, "Site sem manutenção aparente: " + evidence("OUTDATED_COPYRIGHT"), "OUTDATED_COPYRIGHT");
+    add("SUPORTE", 3, "Rodapé do site com ano antigo: " + evidence("OUTDATED_COPYRIGHT"), "OUTDATED_COPYRIGHT");
   }
+
+  // Site antigo ou lento
+  if (has("DATED_SITE")) add("SITE_LOJA", 4, evidence("DATED_SITE"), "DATED_SITE");
+  if (has("LEGACY_CODE")) add("SITE_LOJA", 3, evidence("LEGACY_CODE"), "LEGACY_CODE");
+  if (has("SLOW_SITE")) add("SITE_LOJA", 3, evidence("SLOW_SITE"), "SLOW_SITE");
+
+  // Design e redes sociais (banners, perfis)
+  if (has("NO_BANNERS")) add("DESIGN_SOCIAL", 6, evidence("NO_BANNERS"), "NO_BANNERS");
+  if (has("OLD_BANNERS")) add("DESIGN_SOCIAL", 4, evidence("OLD_BANNERS"), "OLD_BANNERS");
+  if (has("WEAK_SITE_BANNER")) add("DESIGN_SOCIAL", 3, evidence("WEAK_SITE_BANNER"), "WEAK_SITE_BANNER");
+  if (has("WEAK_SOCIAL_PROFILE")) add("DESIGN_SOCIAL", 3, evidence("WEAK_SOCIAL_PROFILE"), "WEAK_SOCIAL_PROFILE");
+
+  // Automação: hipótese a confirmar, por isso pesa pouco
+  if (has("AUTOMATION_GAP")) add("SISTEMA_AUTOMACAO", 2, evidence("AUTOMATION_GAP"), "AUTOMATION_GAP");
 
   // Landing pages / conversão
   if (has("WEAK_CONVERSION_PATH")) add("LANDING_PAGE", 5, evidence("WEAK_CONVERSION_PATH"), "WEAK_CONVERSION_PATH");
@@ -81,7 +95,7 @@ export function matchServices(input: {
   if (
     facts?.technologies.some((t) => ["Google Analytics", "Meta Pixel"].includes(t))
   ) {
-    add("LANDING_PAGE", 3, "Já usa ferramentas de mensuração/anúncios: landing pages aumentam a conversão do tráfego");
+    add("LANDING_PAGE", 3, "O site carrega ferramentas de mensuração ou anúncios (Analytics/Pixel)");
   }
 
   // Sistemas e automações

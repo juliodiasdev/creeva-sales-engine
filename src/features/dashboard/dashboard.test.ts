@@ -50,6 +50,18 @@ describe("dashboard", () => {
     expect(m.replyRate).toBeCloseTo(1 / 3);
     expect(m.closeRate).toBe(0.5);
   });
+
+  it("sem base de cálculo, as taxas são 'null' (a tela mostra —), nunca 0%", async () => {
+    await prospect("A");
+
+    const m = await getDashboardMetrics();
+
+    expect(m.contactsSent).toBe(0);
+    expect(m.replyRate).toBeNull();
+    expect(m.meetingRate).toBeNull();
+    expect(m.closeRate).toBeNull();
+    expect(m.averageTicket).toBeNull();
+  });
 });
 
 describe("backup", () => {

@@ -12,7 +12,7 @@ import { errorMessage, formatCurrency } from "../lib/format";
 import { SIGNAL_LABEL } from "../lib/labels";
 import { DEFAULT_SERVICES } from "../features/services/services.service";
 
-const pct = (v: number) => `${(v * 100).toFixed(1).replace(".", ",")}%`;
+const pct = (v: number | null) => (v === null ? "—" : `${(v * 100).toFixed(1).replace(".", ",")}%`);
 
 export function DashboardPage() {
   const [m, setM] = useState<DashboardMetrics | null>(null);
@@ -56,8 +56,8 @@ export function DashboardPage() {
         <div className="metrics">
           <Card label="Empresas captadas" value={String(m.companiesDiscovered)} hint={`${m.companiesDiscarded} descartadas`} />
           <Card label="Em abordagem" value={String(m.prospects)} hint={`${m.contactsSent} já contatadas`} />
-          <Card label="Taxa de resposta" value={pct(m.replyRate)} hint="respostas ÷ contatadas" />
-          <Card label="Taxa de reunião" value={pct(m.meetingRate)} hint="reuniões ÷ contatadas" />
+          <Card label="Taxa de resposta" value={pct(m.replyRate)} hint={`respostas ÷ contatadas (${m.replies} de ${m.contactsSent})`} />
+          <Card label="Taxa de reunião" value={pct(m.meetingRate)} hint={`reuniões ÷ contatadas (${m.meetings} de ${m.contactsSent})`} />
         </div>
       </section>
 
@@ -66,8 +66,8 @@ export function DashboardPage() {
         <div className="metrics">
           <Card label="Pipeline aberto" value={formatCurrency(m.pipelineValue)} hint="negócios em andamento" />
           <Card label="Receita" value={formatCurrency(m.revenue)} hint={`${m.won} cliente(s) ganho(s)`} />
-          <Card label="Ticket médio" value={formatCurrency(m.averageTicket)} hint="receita ÷ ganhos" />
-          <Card label="Taxa de fechamento" value={pct(m.closeRate)} hint={`${m.lost} perdido(s)`} />
+          <Card label="Ticket médio" value={m.averageTicket === null ? "—" : formatCurrency(m.averageTicket)} hint="receita ÷ ganhos" />
+          <Card label="Taxa de fechamento" value={pct(m.closeRate)} hint={`${m.won} ganho(s) e ${m.lost} perdido(s)`} />
         </div>
       </section>
 

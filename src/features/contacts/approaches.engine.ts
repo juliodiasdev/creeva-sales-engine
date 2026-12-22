@@ -29,14 +29,22 @@ export const APPROACH_CHANNELS: ApproachChannel[] = [
 /** Observação em linguagem natural por sinal (só quando há evidência). */
 const OBSERVATION: Partial<Record<SignalType, string>> = {
   NO_WEBSITE: "não encontrei um site da empresa",
-  BROKEN_LINK: "o site da empresa não estava carregando quando tentei acessar",
+  BROKEN_LINK: "o site da empresa não abriu quando tentei acessar",
   NO_HTTPS: "o site abre sem o cadeado de segurança (HTTPS)",
   NO_MOBILE_SIGNAL: "o site pode não estar bem adaptado ao celular",
-  OUTDATED_COPYRIGHT: "o site parece não receber atualizações há um tempo",
-  WEAK_CONVERSION_PATH: "o caminho até o contato/agendamento no site está pouco destacado",
-  NO_CLEAR_CTA: "não achei um botão claro de agendamento ou orçamento no site",
-  NO_FORM: "o site não tem um formulário de contato",
-  NO_WHATSAPP: "não vi um botão de WhatsApp no site",
+  OUTDATED_COPYRIGHT: "o rodapé do site mostra um ano de copyright antigo",
+  // Leitura automática da página inicial: dizemos o que apareceu nela, não que a empresa "não tem".
+  WEAK_CONVERSION_PATH: "na página inicial do site não apareceu um caminho claro até o contato ou o agendamento",
+  NO_CLEAR_CTA: "na página inicial do site não apareceu um botão claro de agendamento ou orçamento",
+  NO_FORM: "na página inicial do site não apareceu um formulário de contato",
+  NO_WHATSAPP: "na página inicial do site não apareceu um link de WhatsApp",
+  NO_BANNERS: "não encontrei banners ou artes de divulgação no Instagram de vocês",
+  OLD_BANNERS: "as artes de divulgação do Instagram de vocês parecem ter ficado para trás",
+  WEAK_SITE_BANNER: "o banner principal do site de vocês poderia comunicar melhor a oferta",
+  DATED_SITE: "o site parece ter ficado com o visual de alguns anos atrás",
+  LEGACY_CODE: "o site parece usar uma estrutura técnica antiga",
+  SLOW_SITE: "o teste do Google indicou que o site demora para carregar no celular",
+  WEAK_SOCIAL_PROFILE: "o perfil de vocês no Instagram ou no WhatsApp poderia passar mais profissionalismo",
 };
 
 const OFFER: Record<ServiceKey, { angle: string; pitch: string }> = {
@@ -59,6 +67,10 @@ const OFFER: Record<ServiceKey, { angle: string; pitch: string }> = {
   SUPORTE: {
     angle: "Suporte contínuo para manter tudo atualizado",
     pitch: "cuidamos de ajustes, atualizações e acompanhamento depois da entrega",
+  },
+  DESIGN_SOCIAL: {
+    angle: "Banners e redes sociais com cara de empresa profissional",
+    pitch: "criamos banners, artes e a identidade visual do Instagram e do WhatsApp Business para a sua empresa passar a imagem que ela merece",
   },
 };
 
@@ -102,7 +114,7 @@ export function buildTemplateApproaches(input: ApproachInput): Approach[] {
 
   const hook = observation
     ? `Dei uma olhada na presença digital da ${input.companyName} e ${observation}.`
-    : `Conheci a ${input.companyName} e achei interessante o trabalho de vocês.`;
+    : `Estou entrando em contato com a ${input.companyName} para me apresentar.`;
 
   const pitch = offer
     ? `Na ${input.agency}, ${offer.pitch}.`
@@ -149,7 +161,9 @@ export function buildTemplateApproaches(input: ApproachInput): Approach[] {
     push(
       "EMAIL",
       base(
-        `Olá, tudo bem? Meu nome é ${input.seller || "da equipe"} e escrevo em nome da ${input.agency}.`,
+        input.seller
+          ? `Olá, tudo bem? Meu nome é ${input.seller} e escrevo em nome da ${input.agency}.`
+          : `Olá, tudo bem? Escrevo em nome da ${input.agency}.`,
         "Se houver interesse, posso agendar uma conversa de 15 minutos. Fico à disposição.",
       ),
     );
@@ -161,7 +175,7 @@ export function buildTemplateApproaches(input: ApproachInput): Approach[] {
       [
         `Roteiro de ligação — ${input.companyName}`,
         `1. Apresentação: "Olá, aqui é ${sender}."`,
-        `2. Motivo: ${observation ? `"Vi que ${observation}."` : '"Conheci a empresa de vocês e queria entender como captam clientes hoje."'}`,
+        `2. Motivo: ${observation ? `"Fiz uma checagem rápida e ${observation}."` : '"Queria me apresentar e entender como vocês captam clientes hoje."'}`,
         `3. Oferta: "${pitch}"`,
         '4. Pergunta: "Quem cuida disso por aí? Posso enviar mais detalhes pelo WhatsApp?"',
       ].join("\n"),
@@ -172,7 +186,7 @@ export function buildTemplateApproaches(input: ApproachInput): Approach[] {
     push(
       "LINKEDIN",
       base(
-        "Olá! Vi o perfil da empresa e gostaria de me conectar.",
+        `Olá! Gostaria de me conectar com a ${input.companyName}.`,
         "Podemos trocar uma ideia rápida?",
       ),
     );

@@ -21,6 +21,7 @@ import { TodayPage } from "./pages/TodayPage";
 import { BasePage } from "./pages/BasePage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ListsPage } from "./pages/ListsPage";
+import { QueuePage } from "./pages/QueuePage";
 import { ConversationsPage } from "./pages/ConversationsPage";
 import { ProspectPage } from "./pages/ProspectPage";
 import { ListDetailPage } from "./pages/ListDetailPage";
@@ -34,6 +35,7 @@ import { initApp } from "./lib/init";
 import { getSession, onAuthChange, signOut } from "./lib/auth";
 import { loadConfig } from "./lib/supabase";
 
+import { syncWhatsAppInbox } from "./features/whatsapp/inbox.service";
 import { GlobalSearch } from "./components/GlobalSearch";
 import { LoginPage } from "./pages/LoginPage";
 import { SetupPage } from "./pages/SetupPage";
@@ -52,6 +54,8 @@ function renderPage(
       return <DashboardPage />;
     case "prospect":
       return <ProspectPage onOpenList={openList} />;
+    case "queue":
+      return <QueuePage onOpenCompany={openCompany} />;
     case "conversations":
       return <ConversationsPage onOpenCompany={openCompany} />;
     case "lists":
@@ -184,6 +188,19 @@ function App() {
     return () => {
       cancelled = true;
     };
+  }, [phase]);
+
+  // Respostas do WhatsApp oficial entram no histórico mesmo fora da tela de Conversas.
+  useEffect(() => {
+    if (phase !== "ready") return;
+
+    const run = () => void syncWhatsAppInbox().catch(() => undefined);
+
+    run();
+
+    const timer = setInterval(run, 60_000);
+
+    return () => clearInterval(timer);
   }, [phase]);
 
   // Login/logout em tempo real (inclui expiração da sessão).

@@ -1,4 +1,4 @@
-import { forbiddenContent } from "../../lib/contentGuard";
+import { claimsPersonalExperience, forbiddenContent } from "../../lib/contentGuard";
 
 export interface AiAnalysisResult {
   summary: string;
@@ -18,6 +18,12 @@ const TEXT_FIELDS = [
 ] as const;
 
 const MAX_TEXT = 1200;
+
+/** Sinais que dizem "não encontrado": sozinhos sustentam uma hipótese, não um fato. */
+const HYPOTHESIS_SIGNALS = ["AUTOMATION_GAP"];
+
+/** Texto exato quando a IA não tem evidência: aceito, em vez de obrigar a IA a inventar um problema. */
+export const NO_EVIDENCE = "Sem evidência suficiente";
 
 /** Valida a resposta da IA antes de salvar; nunca confia no formato. */
 export function validateAnalysis(raw: unknown): AiAnalysisResult {
@@ -87,6 +93,12 @@ export function validateOutreach(
   const forbidden = forbiddenContent(obj.message);
 
   if (forbidden) throw new Error(`A mensagem da IA ${forbidden}`);
+
+  if (used.length === 0 && claimsPersonalExperience(obj.message)) {
+    throw new Error(
+      "A mensagem da IA diz que viu ou conhece a empresa sem citar evidência: reescreva sem afirmar o que o app não verificou.",
+    );
+  }
 
   return {
     message: obj.message.trim().slice(0, 1500),
@@ -187,6 +199,9 @@ export function validatePlan(
       ctx.serviceKeys.includes(b.service_key) &&
       evidence.length > 0 &&
       evidence.every((t) => ctx.signalTypes.includes(t)) &&
+      // Gargalo sobre ausência ("não encontrado") é hipótese: só vale com a pergunta que a confirma.
+      (!evidence.every((t) => HYPOTHESIS_SIGNALS.includes(t)) ||
+        (typeof b.question === "string" && b.question.trim().length > 0)) &&
       Number.isFinite(confidence) &&
       confidence >= 0 &&
       confidence <= 1 &&
@@ -225,6 +240,8 @@ export function validatePlan(
       a.message.trim().length > 0 &&
       evidence.every((t) => ctx.signalTypes.includes(t)) &&
       !forbiddenContent(`${String(a.angle ?? "")} ${a.message}`) &&
+      // "Vi / conheci / acompanho" só com evidência: sem ela é frase inventada.
+      !(evidence.length === 0 && claimsPersonalExperience(`${String(a.angle ?? "")} ${a.message}`)) &&
       (a.service_key == null ||
         ctx.serviceKeys.includes(String(a.service_key)));
 

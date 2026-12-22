@@ -45,6 +45,10 @@ const GENERIC_HOSTS = new Set([
   "x.com", "wa.me", "whatsapp.com", "api.whatsapp.com", "web.whatsapp.com",
   "linktr.ee", "linkin.bio", "beacons.ai", "bio.link", "lnk.bio",
   "google.com", "goo.gl", "g.page", "maps.app.goo.gl", "bit.ly", "tinyurl.com",
+  // encurtador de WhatsApp, diretórios, marketplaces e plataformas de pedido/agenda de terceiros
+  "wa.link", "ifood.com.br", "doctoralia.com.br", "tripadvisor.com.br", "tripadvisor.com",
+  "booking.com", "mercadolivre.com.br", "olx.com.br", "guiamais.com.br", "apontador.com.br",
+  "telelistas.net", "yelp.com", "foursquare.com", "booksy.com", "trinks.com", "anota.ai",
 ]);
 
 /** Plataformas cujos subdomínios (pt-br.facebook.com...) são o mesmo host. */
@@ -59,6 +63,9 @@ export function isGenericHost(
   const domain = normalizeDomain(url);
 
   if (!domain) return false;
+
+  // Google Sites é um construtor de sites (o site da empresa), não um link de terceiros.
+  if (domain === "sites.google.com") return false;
 
   return (
     GENERIC_HOSTS.has(domain) ||
@@ -78,6 +85,9 @@ export function normalizePhone(
   phone: string | null | undefined,
 ): string | null {
   let digits = (phone ?? "").replace(/\D/g, "");
+
+  // 0800/0300/0500/0900 não são telefone com DDD (virariam "DDD 80"): não servem para ligar nem WhatsApp.
+  if (/^0?(800|300|500|900)\d{6,8}$/.test(digits)) return null;
 
   if (digits.length > 11 && digits.startsWith("55")) {
     digits = digits.slice(2);

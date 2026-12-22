@@ -387,6 +387,90 @@ export const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    version: 8,
+    name: "whatsapp_events",
+    statements: [
+      `CREATE TABLE whatsapp_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        wamid TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT '',
+        phone TEXT,
+        name TEXT,
+        body TEXT,
+        raw TEXT,
+        processed INTEGER NOT NULL DEFAULT 0,
+        company_id INTEGER,
+        event_at DATETIME,
+        created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        UNIQUE (wamid, direction, status)
+      )`,
+      `CREATE INDEX idx_wa_events_processed ON whatsapp_events(processed, direction)`,
+    ],
+  },
+  {
+    version: 9,
+    name: "enrichment_findings",
+    statements: [
+      `CREATE TABLE enrichment_findings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        field TEXT NOT NULL,
+        value TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        evidence TEXT,
+        verified INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'SUGGESTED',
+        model TEXT,
+        created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        decided_at DATETIME,
+        UNIQUE (company_id, field, value)
+      )`,
+      `CREATE INDEX idx_findings_company ON enrichment_findings(company_id, status)`,
+    ],
+  },
+  {
+    version: 10,
+    name: "presence_reports",
+    statements: [
+      `CREATE TABLE presence_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        company_id INTEGER NOT NULL UNIQUE REFERENCES companies(id) ON DELETE CASCADE,
+        score INTEGER,
+        level TEXT NOT NULL,
+        confidence REAL NOT NULL DEFAULT 0,
+        moment TEXT NOT NULL,
+        report TEXT NOT NULL,
+        computed_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      )`,
+    ],
+  },
+  {
+    version: 11,
+    name: "whatsapp_events_attempts",
+    statements: [
+      `ALTER TABLE whatsapp_events ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE whatsapp_events ADD COLUMN claimed_at DATETIME`,
+    ],
+  },
+  {
+    version: 12,
+    name: "visual_reviews",
+    statements: [
+      `CREATE TABLE visual_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        target TEXT NOT NULL,
+        answers TEXT NOT NULL DEFAULT '[]',
+        metrics TEXT,
+        summary TEXT,
+        source TEXT NOT NULL DEFAULT 'MANUAL',
+        reviewed_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        UNIQUE (company_id, target)
+      )`,
+    ],
+  },
 ];
 
 export async function runMigrations(
