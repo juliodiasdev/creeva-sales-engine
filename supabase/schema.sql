@@ -470,6 +470,12 @@ end $$;
 
 grant usage, select on all sequences in schema public to authenticated;
 
+-- As Edge Functions usam a chave de serviço. Projetos novos do Supabase não dão esse acesso
+-- sozinhos: sem ele o webhook e o bot falham com "permission denied".
+grant usage on schema public to service_role;
+grant select, insert, update, delete on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
 -- Usado após importar backup / resetar: realinha os contadores de id.
 create or replace function reset_identity_sequences()
 returns void
