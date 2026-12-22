@@ -4,8 +4,9 @@
 # (e registra uma linha em /opt/stacks/STACKS.md).
 #
 # Uso:
-#   bash install.sh --domain evolution.seudominio.com.br [--port 18080] [--tag v2.3.8] [--dry-run] [--no-start]
+#   bash install.sh --domain evolution.seudominio.com.br [--port 18080] [--tag v2.3.8] [--dry-run] [--no-start] [--second]
 #   --dry-run   só mostra o que faria (não cria nada)
+#   --second    instala mesmo que já exista outra Evolution rodando nesta VPS
 #   --no-start  cria os arquivos (.env com senhas) mas NÃO inicia: revise e depois rode  docker compose up -d
 #
 # Depois de instalar, o script imprime o que falta (proxy/HTTPS) e os 4 valores para o Supabase.
@@ -18,6 +19,7 @@ PORT="18080"
 TAG="v2.3.8"
 DRY=0
 START=1
+SECOND=0
 
 die() { echo "ERRO: $*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
@@ -30,7 +32,8 @@ while [ $# -gt 0 ]; do
     --tag) TAG="${2:-}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --no-start) START=0; shift ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    --second) SECOND=1; shift ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) die "opção desconhecida: $1 (use --help)" ;;
   esac
 done
@@ -66,6 +69,11 @@ if docker info >/dev/null 2>&1; then
     docker network ls --format 'rede {{.Name}}' | grep -xE 'rede evolution_internal'; } 2>/dev/null || true)"
   [ -z "$taken" ] || die "já existem nesta VPS recursos com os nomes que este pacote usa; não vou tocar neles:
 $taken"
+
+  # Uma Evolution atende várias instâncias (números): normalmente basta criar outra na que já existe.
+  other="$(docker ps -a --format '{{.Names}} ({{.Image}})' 2>/dev/null | grep -iE '\(.*evolution-api(:|@|\))' || true)"
+  [ -z "$other" ] || [ "$SECOND" -eq 1 ] || die "já existe uma Evolution API nesta VPS: $other
+Crie uma nova instância nela em vez de instalar outra. Se quer mesmo uma segunda, use --second."
 fi
 
 port_in_use() {
