@@ -1,0 +1,2 @@
+# LF também no Windows: um teste compara supabase/functions byte a byte com o que o build gera.
+* text=auto eol=lf
