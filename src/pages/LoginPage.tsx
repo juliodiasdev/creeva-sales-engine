@@ -5,14 +5,9 @@ import logo from "../assets/creava-logo.png";
 
 import { signIn } from "../lib/auth";
 import { MIN_PASSWORD, resetPassword, sendRecoveryEmail } from "../lib/recovery";
-import { clearConfig, loadConfig } from "../lib/supabase";
 import { errorMessage } from "../lib/format";
 
-export function LoginPage({
-  onReconfigure,
-}: {
-  onReconfigure: () => void;
-}) {
+export function LoginPage() {
   // login → pedir o e-mail → colar o link recebido e escolher a senha nova
   const [step, setStep] = useState<"login" | "ask" | "reset">("login");
   const [email, setEmail] = useState("");
@@ -61,9 +56,6 @@ export function LoginPage({
     setPassword("");
     setLink("");
   }
-
-  // Configuração embutida no build não pode ser trocada pela tela.
-  const canReconfigure = !import.meta.env?.VITE_SUPABASE_URL;
 
   return (
     <main className="auth-screen">
@@ -140,19 +132,6 @@ export function LoginPage({
         >
           {step === "login" ? "Esqueci minha senha" : "Voltar"}
         </button>
-
-        {step === "login" && canReconfigure && loadConfig() && (
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => {
-              clearConfig();
-              onReconfigure();
-            }}
-          >
-            Trocar banco de dados
-          </button>
-        )}
       </form>
     </main>
   );

@@ -28,14 +28,15 @@ Quem entrar com esse login vê todos os contatos, prospects e histórico, em qua
 > **Nunca** use a chave `service_role` no app.
 
 ## 5. Usar no app
-- Abra o app. Na primeira vez ele pede **Project URL** e **anon key**; cole e clique em **Conectar**.
-- Entre com o e-mail e a senha do passo 3.
+- Abra o app e entre com o e-mail e a senha do passo 3. O app já vem conectado ao banco da Creava.
+- Esqueceu a senha? **Esqueci minha senha**, na tela de login. O e-mail padrão do Supabase só chega a
+  endereços da equipe do projeto (para outros, configure um SMTP próprio em Authentication → Emails).
 - Em **Settings**, cadastre as chaves do Google Places e da OpenAI (ficam no banco, compartilhadas por quem entrar).
 
-### Instalador já configurado (opcional)
+### Usar outro banco (opcional)
 No GitHub: **Settings → Secrets and variables → Actions → Variables** → crie
-`VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`. Os instaladores gerados pelo workflow
-abrem direto na tela de login.
+`VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`. Elas substituem o banco padrão (`src/lib/supabase.ts`)
+nos instaladores gerados pelo workflow.
 
 ## Trazer os dados do app antigo (local)
 No app antigo: **Settings → Exportar backup**. No novo: **Settings → Importar backup**.

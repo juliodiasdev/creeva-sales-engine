@@ -6,16 +6,16 @@ const auth = vi.hoisted(() => ({
   updateUser: vi.fn(),
 }));
 const signIn = vi.hoisted(() => vi.fn());
+const signOut = vi.hoisted(() => vi.fn());
 
 vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({ auth }) }));
 vi.mock("./auth", () => ({ signIn }));
-vi.mock("./supabase", async (original) => ({
-  ...(await original<typeof import("./supabase")>()),
+vi.mock("./supabase", () => ({
+  getSupabase: () => ({ auth: { signOut } }),
   loadConfig: () => ({ url: "https://x.supabase.co", anonKey: "k" }),
 }));
 
 import { parseRecoveryLink, resetPassword } from "./recovery";
-import { isPublicKey } from "./supabase";
 
 const LINK = "https://x.supabase.co/auth/v1/verify?token=abc&type=recovery&redirect_to=http://localhost:3000";
 
@@ -47,6 +47,7 @@ describe("resetPassword", () => {
 
     expect(auth.verifyOtp).toHaveBeenCalledWith({ token_hash: "abc", type: "recovery" });
     expect(signIn).toHaveBeenCalledWith("a@b.c", "senha-nova");
+    expect(signOut).toHaveBeenCalledWith({ scope: "others" });
   });
 
   it("senha recusada: não entra e deixa tentar outra com o mesmo link", async () => {
@@ -69,14 +70,10 @@ describe("resetPassword", () => {
   });
 });
 
-describe("isPublicKey", () => {
-  const jwt = (role: string) => `x.${btoa(JSON.stringify({ role }))}.y`;
+describe("conexão embutida no app", () => {
+  it("usa só a chave pública", async () => {
+    const { loadConfig } = await vi.importActual<typeof import("./supabase")>("./supabase");
 
-  it("aceita só a chave pública", () => {
-    expect(isPublicKey(jwt("anon"))).toBe(true);
-    expect(isPublicKey("sb_publishable_abc")).toBe(true);
-    expect(isPublicKey(jwt("service_role"))).toBe(false);
-    expect(isPublicKey("sb_secret_abc")).toBe(false);
-    expect(isPublicKey("qualquer coisa")).toBe(false);
+    expect(loadConfig().anonKey).toMatch(/^sb_publishable_/);
   });
 });

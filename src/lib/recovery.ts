@@ -92,8 +92,6 @@ export async function resetPassword(
 
     const config = loadConfig();
 
-    if (!config) throw new Error("Supabase não configurado.");
-
     const client = createClient(config.url, config.anonKey, {
       auth: {
         persistSession: false,
@@ -136,4 +134,7 @@ export async function resetPassword(
 
   verified = null;
   await signIn(data.user?.email ?? "", password);
+
+  // Senha trocada: derruba as sessões abertas em outros computadores.
+  await getSupabase().auth.signOut({ scope: "others" });
 }

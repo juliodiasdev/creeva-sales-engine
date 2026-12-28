@@ -33,12 +33,10 @@ import { errorMessage } from "./lib/format";
 
 import { initApp } from "./lib/init";
 import { getSession, onAuthChange, signOut } from "./lib/auth";
-import { loadConfig } from "./lib/supabase";
 
 import { syncWhatsAppInbox } from "./features/whatsapp/inbox.service";
 import { GlobalSearch } from "./components/GlobalSearch";
 import { LoginPage } from "./pages/LoginPage";
-import { SetupPage } from "./pages/SetupPage";
 
 function renderPage(
   page: PageId,
@@ -89,8 +87,8 @@ function App() {
   });
 
   const [phase, setPhase] = useState<
-    "config" | "login" | "loading" | "ready" | "error"
-  >(() => (loadConfig() ? "loading" : "config"));
+    "login" | "loading" | "ready" | "error"
+  >("loading");
 
   const [userEmail, setUserEmail] = useState("");
 
@@ -205,24 +203,18 @@ function App() {
 
   // Login/logout em tempo real (inclui expiração da sessão).
   useEffect(() => {
-    if (!loadConfig()) return;
-
     return onAuthChange((session) => {
       setUserEmail(session?.user.email ?? "");
       setPhase((current) =>
         session
           ? current === "login" ? "loading" : current
-          : current === "config" ? current : "login",
+          : "login",
       );
     });
-  }, [phase === "config"]);
-
-  if (phase === "config") {
-    return <SetupPage onDone={() => setPhase("loading")} />;
-  }
+  }, []);
 
   if (phase === "login") {
-    return <LoginPage onReconfigure={() => setPhase("config")} />;
+    return <LoginPage />;
   }
 
   if (phase === "error") {
