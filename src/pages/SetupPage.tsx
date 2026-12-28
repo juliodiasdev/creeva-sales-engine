@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 
 import logo from "../assets/creava-logo.png";
 
+import { connectionProblem } from "../lib/connection";
 import { saveConfig } from "../lib/supabase";
 
 export function SetupPage({ onDone }: { onDone: () => void }) {
@@ -15,13 +16,10 @@ export function SetupPage({ onDone }: { onDone: () => void }) {
 
     const cleanUrl = url.trim().replace(/\/+$/, "");
 
-    if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(cleanUrl)) {
-      setError("A URL deve ser parecida com https://xxxx.supabase.co");
-      return;
-    }
+    const problem = connectionProblem(cleanUrl, anonKey.trim());
 
-    if (anonKey.trim().length < 20) {
-      setError("Cole a chave anon/public do projeto.");
+    if (problem) {
+      setError(problem);
       return;
     }
 

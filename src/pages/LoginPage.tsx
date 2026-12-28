@@ -38,7 +38,10 @@ export function LoginPage({
   }
 
   // Configuração embutida no build não pode ser trocada pela tela.
-  const canReconfigure = !import.meta.env?.VITE_SUPABASE_URL;
+  const canReconfigure = !(
+    import.meta.env?.VITE_SUPABASE_URL &&
+    import.meta.env?.VITE_SUPABASE_ANON_KEY
+  );
 
   return (
     <main className="auth-screen">

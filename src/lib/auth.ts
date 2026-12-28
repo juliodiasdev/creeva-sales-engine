@@ -14,7 +14,7 @@ export async function signIn(
   if (error) {
     throw new Error(
       error.message === "Invalid login credentials"
-        ? "E-mail ou senha incorretos."
+        ? "E-mail ou senha incorretos. Use o login do Creava, não a senha do Gmail nem a do painel do Supabase."
         : error.message,
     );
   }

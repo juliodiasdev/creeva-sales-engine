@@ -32,7 +32,7 @@ Quem entrar com esse login vê todos os contatos, prospects e histórico, em qua
 - Entre com o e-mail e a senha do passo 3.
 - Em **Settings**, cadastre as chaves do Google Places e da OpenAI (ficam no banco, compartilhadas por quem entrar).
 
-### Instalador já configurado (opcional)
+### Instalador já configurado (obrigatório para publicar)
 No GitHub: **Settings → Secrets and variables → Actions → Variables** → crie
 `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`. Os instaladores gerados pelo workflow
 abrem direto na tela de login.

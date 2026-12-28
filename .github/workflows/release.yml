@@ -32,12 +32,18 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Check Supabase connection
+        run: node scripts/check-connection.mjs
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+
       - name: Build and publish installer
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Públicos por design (a proteção é o login + RLS). Opcionais:
-          # sem eles o app pede a conexão na primeira execução.
+          # Públicos por design (a proteção é o login + RLS). Obrigatórios
+          # para publicar: o app instalado abre direto no login.
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
         with:
