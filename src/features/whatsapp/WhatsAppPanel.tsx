@@ -29,7 +29,7 @@ export function WhatsAppPanel() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const webhook = `${loadConfig()?.url ?? "https://SEU-PROJETO.supabase.co"}/functions/v1/whatsapp-webhook`;
+  const webhook = `${loadConfig().url}/functions/v1/whatsapp-webhook`;
 
   const run = useCallback(async () => {
     setCheck(undefined);

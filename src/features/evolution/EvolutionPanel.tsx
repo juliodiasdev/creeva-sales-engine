@@ -56,7 +56,7 @@ export function EvolutionPanel() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
-  const webhook = `${loadConfig()?.url ?? "https://SEU-PROJETO.supabase.co"}/functions/v1/evolution-webhook`;
+  const webhook = `${loadConfig().url}/functions/v1/evolution-webhook`;
 
   const loadForm = useCallback(async () => {
     const [provider, bot, maxReplies, dailyLimit, hoursStart, hoursEnd, disclosure, optout, delay] = await Promise.all(
