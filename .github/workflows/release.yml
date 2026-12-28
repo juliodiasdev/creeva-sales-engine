@@ -1,16 +1,23 @@
-name: Release (Windows installer)
+name: Release (Windows e Mac)
 
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      alvo:
+        description: Qual instalador gerar (mac-teste não publica nada)
+        type: choice
+        options: [todos, windows, mac, mac-teste]
+        default: todos
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: ${{ !startsWith(inputs.alvo, 'mac') }}
     runs-on: windows-latest
 
     steps:
@@ -43,6 +50,73 @@ jobs:
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
           releaseName: "Creava Digital - Agência ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}"
-          releaseBody: "Baixe o instalador (.exe) abaixo. O Windows pode exibir o aviso do SmartScreen: clique em Mais informações → Executar assim mesmo."
+          releaseBody: "Windows: baixe o .exe. Mac: baixe o .dmg. O Windows pode exibir o aviso do SmartScreen: clique em Mais informações → Executar assim mesmo."
           releaseDraft: false
           prerelease: false
+
+  # O .dmg entra na mesma versão criada pelo Windows. Sem conta de desenvolvedor da
+  # Apple o app não é notarizado: na primeira abertura o macOS pede para liberar em
+  # Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim.
+  mac:
+    needs: release
+    if: ${{ !cancelled() && !failure() && inputs.alvo != 'windows' }}
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: npx tauri build --target universal-apple-darwin --bundles app,dmg
+
+      - name: Conferir se o app abre
+        run: |
+          APP=$(ls -d src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app)
+          codesign --verify --deep --strict "$APP"
+          BIN=$(ls "$APP"/Contents/MacOS/*)
+          lipo -archs "$BIN"
+          "$BIN" & PID=$!
+          sleep 10
+          kill -0 $PID
+          kill $PID
+
+      - name: Nomear o instalador
+        run: |
+          V=$(node -p "require('./package.json').version")
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg "Creava_${V}_mac.dmg"
+          shasum -a 256 "Creava_${V}_mac.dmg"
+          echo "V=$V" >> "$GITHUB_ENV"
+
+      - name: Guardar o teste
+        if: inputs.alvo == 'mac-teste'
+        uses: actions/upload-artifact@v4
+        with:
+          name: creava-mac-teste
+          path: Creava_*_mac.dmg
+          retention-days: 3
+
+      - name: Publicar na versão
+        if: inputs.alvo != 'mac-teste'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "v$V" "Creava_${V}_mac.dmg" --clobber
