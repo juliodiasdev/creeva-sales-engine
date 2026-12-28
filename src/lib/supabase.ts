@@ -38,6 +38,22 @@ export function loadConfig(): SupabaseConfig | null {
   return null;
 }
 
+/**
+ * Só a chave pública pode ficar no app: a service_role/secret ignora o RLS e
+ * daria acesso total ao banco a quem abrisse o instalador.
+ */
+export function isPublicKey(key: string): boolean {
+  if (key.startsWith("sb_publishable_")) return true;
+
+  try {
+    const payload = key.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+
+    return (JSON.parse(atob(payload)) as { role?: string }).role === "anon";
+  } catch {
+    return false;
+  }
+}
+
 export function saveConfig(config: SupabaseConfig): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
   client = null;

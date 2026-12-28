@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 
 import logo from "../assets/creava-logo.png";
 
-import { saveConfig } from "../lib/supabase";
+import { isPublicKey, saveConfig } from "../lib/supabase";
 
 export function SetupPage({ onDone }: { onDone: () => void }) {
   const [url, setUrl] = useState("");
@@ -20,8 +20,8 @@ export function SetupPage({ onDone }: { onDone: () => void }) {
       return;
     }
 
-    if (anonKey.trim().length < 20) {
-      setError("Cole a chave anon/public do projeto.");
+    if (!isPublicKey(anonKey.trim())) {
+      setError("Esta não é a chave anon/public. Nunca use a service_role aqui.");
       return;
     }
 
