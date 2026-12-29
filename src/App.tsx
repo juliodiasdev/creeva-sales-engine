@@ -5,9 +5,11 @@ import "./App.css";
 import { PAGES, Rail } from "./components/Rail";
 import type { PageId } from "./components/Rail";
 import { getSession, onAuthChange, signOut } from "./lib/auth";
+import { AgentsPage } from "./pages/AgentsPage";
 import { BotPage } from "./pages/BotPage";
 import { ConnectionPage } from "./pages/ConnectionPage";
 import { ContactsPage } from "./pages/ContactsPage";
+import { FlowsPage } from "./pages/FlowsPage";
 import { InboxPage } from "./pages/InboxPage";
 import { LoginPage } from "./pages/LoginPage";
 import { useChat } from "./useChat";
@@ -17,7 +19,7 @@ function Workspace({ email }: { email: string }) {
   const [page, setPage] = useState<PageId>("inbox");
   const [selected, setSelected] = useState<number | null>(null);
 
-  // Cmd/Ctrl + 1…4 troca de tela.
+  // Cmd/Ctrl + 1…6 troca de tela.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       const target = (e.metaKey || e.ctrlKey) && !e.altKey ? PAGES[Number(e.key) - 1] : undefined;
@@ -72,6 +74,8 @@ function Workspace({ email }: { email: string }) {
 
         {page === "inbox" && <InboxPage chat={chat} selected={selected} onSelect={setSelected} />}
         {page === "contacts" && <ContactsPage chat={chat} onOpen={open} />}
+        {page === "agents" && <AgentsPage chat={chat} onNavigate={setPage} />}
+        {page === "flows" && <FlowsPage chat={chat} />}
         {page === "bot" && <BotPage chat={chat} onNavigate={setPage} />}
         {page === "connection" && <ConnectionPage chat={chat} />}
       </main>

@@ -1,4 +1,4 @@
-import type { BotSettings } from "./bot.settings";
+import type { Agent } from "./agents";
 
 export interface BotAnswer {
   message: string;
@@ -21,16 +21,17 @@ const when = (now: Date) =>
   new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "full", timeStyle: "short" }).format(now);
 
 export function buildSystemPrompt(
-  settings: Pick<BotSettings, "botName" | "company" | "instructions">,
+  agent: Pick<Agent, "name" | "tone" | "instructions">,
+  company: string,
   contactName: string | null,
   now: Date,
 ): string {
-  return `Você é ${settings.botName}, que atende clientes da empresa ${settings.company} pelo WhatsApp.
+  return `Você é ${agent.name}, que atende clientes da empresa ${company} pelo WhatsApp.
 
 <instrucoes_da_empresa>
-${settings.instructions.trim() || "(A empresa ainda não escreveu instruções. Cumprimente, entenda o que a pessoa precisa e passe para a equipe.)"}
+${agent.instructions.trim() || "(A empresa ainda não escreveu instruções. Cumprimente, entenda o que a pessoa precisa e passe para a equipe.)"}
 </instrucoes_da_empresa>
-
+${agent.tone.trim() ? `\n<jeito_de_falar>\n${agent.tone.trim()}\n</jeito_de_falar>\n` : ""}
 Como responder:
 - Escreva em português do Brasil, a não ser que a pessoa escreva em outro idioma.
 - Seja breve e natural, como numa conversa de WhatsApp: normalmente de uma a três frases, com no máximo uma pergunta.

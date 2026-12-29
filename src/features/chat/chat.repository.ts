@@ -37,7 +37,7 @@ export async function ensureContact(waNumber: string, name: string | null = null
 
 export async function updateContact(
   id: number,
-  changes: Partial<Pick<Contact, "custom_name" | "notes" | "tags" | "bot_mode" | "handoff_reason" | "opted_out" | "bot_since">>,
+  changes: Partial<Pick<Contact, "custom_name" | "notes" | "tags" | "bot_mode" | "handoff_reason" | "opted_out" | "bot_since" | "agent_id" | "flow_state">>,
 ): Promise<void> {
   unwrap(await getSupabase().from("chat_contacts").update(changes).eq("id", id));
 }

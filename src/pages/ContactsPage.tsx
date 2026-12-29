@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { Search, UserRoundPlus } from "lucide-react";
+import { RefreshCw, Search, UserRoundPlus } from "lucide-react";
 
-import { Avatar, NewConversation } from "../components/ui";
+import { Avatar, ErrorText, NewConversation } from "../components/ui";
 import { botStateFor } from "../features/bot/bot.settings";
 import type { BotState } from "../features/bot/bot.settings";
 import { contactName, fold, listTime, tagList } from "../features/chat/display";
 import { formatPhone } from "../features/chat/phone";
+import { errorMessage } from "../lib/format";
 import { startConversation } from "../features/chat/server.client";
 import type { ChatState } from "../useChat";
 
@@ -24,6 +25,21 @@ export function ContactsPage({ chat, onOpen }: { chat: ChatState; onOpen: (id: n
   const [query, setQuery] = useState("");
   const [tag, setTag] = useState("");
   const [creating, setCreating] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState("");
+
+  async function sync() {
+    setError("");
+    setDone("");
+
+    try {
+      const { contacts: total, chats } = await chat.sync();
+
+      setDone(total > 0 ? `${total} contatos e ${chats} conversas do seu WhatsApp.` : "O WhatsApp ainda não enviou a agenda. Tente de novo em alguns minutos.");
+    } catch (err) {
+      setError(errorMessage(err, "Não foi possível trazer os contatos."));
+    }
+  }
 
   const contacts = chat.contacts ?? [];
   const allTags = [...new Set(contacts.flatMap((c) => tagList(c.tags)))].sort((a, b) => a.localeCompare(b, "pt-BR"));
@@ -43,11 +59,20 @@ export function ContactsPage({ chat, onOpen }: { chat: ChatState; onOpen: (id: n
         <h1>
           Contatos <span className="count-title">{contacts.length}</span>
         </h1>
+        <div className="row">
+        <button type="button" className="button" disabled={chat.syncing || chat.server?.state !== "open"} onClick={() => void sync()}>
+          <RefreshCw size={16} strokeWidth={2} className={chat.syncing ? "spin" : undefined} aria-hidden="true" />
+          {chat.syncing ? "Trazendo do WhatsApp…" : "Atualizar do WhatsApp"}
+        </button>
         <button type="button" className="button primary" onClick={() => setCreating(true)}>
           <UserRoundPlus size={17} strokeWidth={2} aria-hidden="true" />
           Novo contato
         </button>
+        </div>
       </header>
+
+      <ErrorText>{error}</ErrorText>
+      {done && <p className="hint" role="status">{done}</p>}
 
       <div className="toolbar">
         <label className="search">
@@ -81,14 +106,14 @@ export function ContactsPage({ chat, onOpen }: { chat: ChatState; onOpen: (id: n
                   <tr key={c.id} onClick={() => onOpen(c.id)}>
                     <td>
                       <button type="button" className="cell-name" title="Abrir conversa">
-                        <Avatar name={name} />
+                        <Avatar name={name} photo={c.photo_url} />
                         {name}
                       </button>
                     </td>
                     <td className="number">{formatPhone(c.phone)}</td>
                     <td><span className="tags">{tagList(c.tags).map((t) => <span key={t} className="tag">{t}</span>)}</span></td>
                     <td>{chat.settings ? WHO[botStateFor(c, chat.settings)] : ""}</td>
-                    <td className="number">{listTime(c.last_message_at)}</td>
+                    <td className="number">{c.last_message !== null && listTime(c.last_message_at)}</td>
                   </tr>
                 );
               })}

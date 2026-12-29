@@ -21,6 +21,13 @@ export interface Contact {
   last_direction: "IN" | "OUT" | null;
   last_message_at: string;
   created_at: string;
+  photo_url: string | null;
+  /** Identificador da conversa no WhatsApp (pode não ser o número). */
+  chat_jid: string | null;
+  /** Agente desta pessoa (null = o padrão). */
+  agent_id: number | null;
+  /** Onde a pessoa está no fluxo (JSON de FlowState). */
+  flow_state: string | null;
 }
 
 export interface Message {

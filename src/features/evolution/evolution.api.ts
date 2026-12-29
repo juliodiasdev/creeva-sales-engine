@@ -362,3 +362,27 @@ export async function downloadMedia(cfg: EvolutionConfig, message: unknown, fetc
 export async function logoutInstance(cfg: EvolutionConfig, fetchImpl?: Fetch): Promise<void> {
   must(await evoRequest(cfg, "DELETE", `/instance/logout/${enc(cfg.instance)}`, undefined, fetchImpl));
 }
+
+/** Agenda que a Evolution guardou do WhatsApp conectado. */
+export async function listWaContacts(cfg: EvolutionConfig, fetchImpl?: typeof fetch): Promise<any[]> {
+  const data = must(await evoRequest<any>(cfg, "POST", `/chat/findContacts/${enc(cfg.instance)}`, { where: {} }, fetchImpl));
+
+  return Array.isArray(data) ? data : [];
+}
+
+/** Conversas, cada uma com a última mensagem. */
+export async function listWaChats(cfg: EvolutionConfig, fetchImpl?: typeof fetch): Promise<any[]> {
+  const data = must(await evoRequest<any>(cfg, "POST", `/chat/findChats/${enc(cfg.instance)}`, {}, fetchImpl));
+
+  return Array.isArray(data) ? data : [];
+}
+
+/** Mensagens de uma conversa, das mais novas para as mais antigas. */
+export async function listWaMessages(cfg: EvolutionConfig, remoteJid: string, limit: number, fetchImpl?: typeof fetch): Promise<any[]> {
+  const data = must(
+    await evoRequest<any>(cfg, "POST", `/chat/findMessages/${enc(cfg.instance)}`, { where: { key: { remoteJid } }, page: 1, offset: limit }, fetchImpl),
+  );
+  const list = data?.messages?.records ?? data?.messages ?? data;
+
+  return Array.isArray(list) ? list : [];
+}

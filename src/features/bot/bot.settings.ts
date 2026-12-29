@@ -5,11 +5,9 @@ export interface BotSettings {
   enabled: boolean;
   /** ALL = qualquer pessoa que escrever; SELECTED = só os contatos em que você ligou o bot. */
   audience: "ALL" | "SELECTED";
-  botName: string;
   company: string;
-  /** O que o bot sabe e como deve atender, escrito por você. */
-  instructions: string;
-  model: string;
+  /** Agente que atende quem não tem um agente escolhido (null = o primeiro). */
+  agentId: number | null;
   maxReplies: number;
   dailyLimit: number;
   hoursStart: number;
@@ -21,10 +19,8 @@ export interface BotSettings {
 const KEYS: Record<keyof BotSettings, string> = {
   enabled: "bot_auto_reply",
   audience: "bot_audience",
-  botName: "bot_name",
   company: "company_name",
-  instructions: "bot_instructions",
-  model: "anthropic_model",
+  agentId: "bot_agent_id",
   maxReplies: "bot_max_replies",
   dailyLimit: "bot_daily_limit",
   hoursStart: "bot_hours_start",
@@ -50,16 +46,13 @@ export async function loadBotSettings(): Promise<BotSettings> {
     await getSupabase().from("settings").select("key,value").in("key", Object.values(KEYS)),
   ) as { key: string; value: string }[];
   const get = (k: keyof BotSettings) => rows.find((r) => r.key === KEYS[k])?.value;
-  const model = get("model");
 
   return {
     enabled: get("enabled") === "1",
     // Começa pelo lado seguro: só quem você liberar.
     audience: get("audience") === "ALL" ? "ALL" : "SELECTED",
-    botName: get("botName") ?? "Assistente virtual",
     company: get("company") ?? "Creava Digital",
-    instructions: get("instructions") ?? "",
-    model: MODELS.some((m) => m.id === model) ? model! : MODELS[0].id,
+    agentId: Number(get("agentId")) || null,
     maxReplies: int(get("maxReplies"), 15, 1, 30),
     dailyLimit: int(get("dailyLimit"), 200, 1, 5000),
     hoursStart: int(get("hoursStart"), 0, 0, 23),

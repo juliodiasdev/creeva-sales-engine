@@ -297,6 +297,181 @@ async function applyStatus(wamid, status) {
   return true;
 }
 
+// src/features/chat/display.ts
+var tagList = (tags) => [...new Set(tags.split(",").map((t) => t.trim()).filter(Boolean))];
+var fold = (text2) => text2.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+// src/features/flow/engine.ts
+var MAX_STEPS = 30;
+var wordList = (words) => (words ?? "").split(",").map((w) => fold(w.trim())).filter(Boolean);
+function hasWord(text2, words) {
+  const clean = ` ${fold(text2).replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  return wordList(words).some((w) => {
+    const word = w.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    return word !== "" && clean.includes(` ${word} `);
+  });
+}
+var fill = (text2, vars) => text2.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, key) => vars[fold(key)] ?? "").trim();
+var menuText = (data) => [data.text?.trim(), (data.options ?? []).map((o, i) => `${i + 1}. ${o.label}`).join("\n")].filter(Boolean).join("\n\n");
+function matchOption(options, input) {
+  for (const text2 of [input, input.split("\n").pop() ?? ""]) {
+    const number = text2.trim().match(/^\D{0,10}?(\d{1,2})\W*$/);
+    const chosen = number ? options[Number(number[1]) - 1] : void 0;
+    if (chosen) return chosen.id;
+    const exact = options.filter((o) => fold(o.label.trim()) === fold(text2.trim()));
+    const inside = exact.length > 0 ? exact : options.filter((o) => hasWord(text2, o.label.replace(/,/g, " ")));
+    if (inside.length === 1) return inside[0].id;
+  }
+  return null;
+}
+function pickFlow(flows, text2, isNew) {
+  const start = (f) => f.graph.nodes.find((n) => n.type === "start")?.data;
+  return flows.find((f) => start(f)?.when === "WORDS" && hasWord(text2, start(f)?.words)) ?? (isNew ? flows.find((f) => start(f) && start(f).when !== "WORDS") : void 0) ?? null;
+}
+function runFlow(graph, state, input, contactName) {
+  const effects = [];
+  const vars = { nome: contactName ?? "", ...state?.vars };
+  const byId = (id) => graph.nodes.find((n) => n.id === id) ?? null;
+  const follow = (from, port = "out") => byId(graph.edges.find((e) => e.from === from.id && e.port === port)?.to ?? null);
+  const say = (text2) => void (text2 && effects.push({ type: "say", text: text2 }));
+  const waitAt = (node2, retried = false) => ({ effects, waiting: { node: node2.id, retried, vars } });
+  let node;
+  if (state) {
+    const at = byId(state.node);
+    if (at?.type === "menu") {
+      const chosen = matchOption(at.data.options ?? [], input);
+      if (chosen) node = follow(at, chosen);
+      else if (follow(at, "other")) node = follow(at, "other");
+      else if (!state.retried) {
+        say(`N\xE3o entendi. Responda com o n\xFAmero de uma das op\xE7\xF5es.
+
+${(at.data.options ?? []).map((o, i) => `${i + 1}. ${o.label}`).join("\n")}`);
+        return waitAt(at, true);
+      } else {
+        effects.push({ type: "human", reason: "N\xE3o escolheu nenhuma op\xE7\xE3o do menu." });
+        return { effects, waiting: null };
+      }
+    } else if (at?.type === "ask") {
+      const key = at.data.key?.trim() || "resposta";
+      const value = input.trim().slice(0, 300);
+      vars[fold(key)] = value;
+      effects.push({ type: "note", key, value });
+      node = follow(at);
+    } else {
+      return { effects, waiting: null };
+    }
+  } else {
+    const start = graph.nodes.find((n) => n.type === "start");
+    node = start ? follow(start) : null;
+  }
+  for (let step = 0; node; step++) {
+    if (step >= MAX_STEPS) {
+      effects.push({ type: "human", reason: "O fluxo entrou em c\xEDrculo." });
+      break;
+    }
+    const data = node.data;
+    switch (node.type) {
+      case "menu":
+        say(fill(menuText(data), vars));
+        return waitAt(node);
+      case "ask":
+        say(fill(data.text ?? "", vars));
+        return waitAt(node);
+      case "message":
+        say(fill(data.text ?? "", vars));
+        break;
+      case "tag":
+        if (data.tag?.trim()) effects.push({ type: "tag", tag: data.tag.trim().replace(/,/g, " ") });
+        break;
+      case "agent":
+        effects.push({ type: "agent", agentId: data.agentId ?? null });
+        return { effects, waiting: null };
+      case "human":
+        say(fill(data.text ?? "", vars));
+        effects.push({ type: "human", reason: "O fluxo passou a conversa para voc\xEA." });
+        return { effects, waiting: null };
+    }
+    node = follow(node, node.type === "condition" ? hasWord(input, data.words) ? "yes" : "no" : "out");
+  }
+  return { effects, waiting: null };
+}
+function parseGraph(json) {
+  try {
+    const g = JSON.parse(json);
+    return Array.isArray(g?.nodes) && Array.isArray(g?.edges) && g.nodes.every((n) => n?.id && n.type && n.data) ? g : null;
+  } catch {
+    return null;
+  }
+}
+
+// src/features/flow/flows.ts
+var COLUMNS = "id,name,active,graph";
+var EMPTY = { nodes: [{ id: "start", type: "start", x: 0, y: 0, data: { when: "NEW" } }], edges: [] };
+var read = (row) => ({ ...row, graph: parseGraph(row.graph) ?? EMPTY });
+async function listFlows(onlyActive = false) {
+  const query = getSupabase().from("chat_flows").select(COLUMNS);
+  return unwrap(await (onlyActive ? query.eq("active", 1) : query).order("id")).map(read);
+}
+
+// src/features/bot/bot.settings.ts
+var KEYS = {
+  enabled: "bot_auto_reply",
+  audience: "bot_audience",
+  company: "company_name",
+  agentId: "bot_agent_id",
+  maxReplies: "bot_max_replies",
+  dailyLimit: "bot_daily_limit",
+  hoursStart: "bot_hours_start",
+  hoursEnd: "bot_hours_end",
+  disclosure: "bot_disclosure"
+};
+var MODELS = [
+  { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", hint: "melhor qualidade de resposta" },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "mais r\xE1pido e bem mais barato" }
+];
+var int = (value, fallback, min, max) => {
+  const n = Number(value);
+  return value !== void 0 && value !== "" && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+};
+async function loadBotSettings() {
+  const rows = unwrap(
+    await getSupabase().from("settings").select("key,value").in("key", Object.values(KEYS))
+  );
+  const get = (k) => rows.find((r) => r.key === KEYS[k])?.value;
+  return {
+    enabled: get("enabled") === "1",
+    // Começa pelo lado seguro: só quem você liberar.
+    audience: get("audience") === "ALL" ? "ALL" : "SELECTED",
+    company: get("company") ?? "Creava Digital",
+    agentId: Number(get("agentId")) || null,
+    maxReplies: int(get("maxReplies"), 15, 1, 30),
+    dailyLimit: int(get("dailyLimit"), 200, 1, 5e3),
+    hoursStart: int(get("hoursStart"), 0, 0, 23),
+    hoursEnd: int(get("hoursEnd"), 24, 1, 24),
+    disclosure: get("disclosure") !== "0"
+  };
+}
+function botStateFor(contact, settings) {
+  if (contact.opted_out === 1) return "OPTED_OUT";
+  if (contact.bot_mode === "OFF") return "OFF";
+  if (contact.bot_mode === "AUTO" && settings.audience === "SELECTED") return "NOT_SELECTED";
+  if (contact.handoff_reason) return "HUMAN";
+  return settings.enabled ? "ACTIVE" : "DISABLED";
+}
+
+// src/features/bot/agents.ts
+var COLUMNS2 = "id,name,tone,instructions,model";
+var FALLBACK = { id: 0, name: "Assistente virtual", tone: "", instructions: "", model: MODELS[0].id };
+async function listAgents() {
+  return unwrap(await getSupabase().from("chat_agents").select(COLUMNS2).order("id"));
+}
+var signature = (name, company) => /^assistente virtual$/i.test(name.trim()) ? `Assistente virtual da ${company}` : `${name}, assistente virtual da ${company}`;
+var defaultAgent = (agents, settings) => agents.find((a) => a.id === settings.agentId) ?? agents[0] ?? FALLBACK;
+function agentFor(contact, agents, settings) {
+  const agent = agents.find((a) => a.id === contact.agent_id) ?? defaultAgent(agents, settings);
+  return MODELS.some((m) => m.id === agent.model) ? agent : { ...agent, model: MODELS[0].id };
+}
+
 // src/features/bot/bot.prompt.ts
 var ANSWER_SCHEMA = {
   type: "object",
@@ -309,13 +484,17 @@ var ANSWER_SCHEMA = {
   additionalProperties: false
 };
 var when = (now) => new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "full", timeStyle: "short" }).format(now);
-function buildSystemPrompt(settings, contactName, now) {
-  return `Voc\xEA \xE9 ${settings.botName}, que atende clientes da empresa ${settings.company} pelo WhatsApp.
+function buildSystemPrompt(agent, company, contactName, now) {
+  return `Voc\xEA \xE9 ${agent.name}, que atende clientes da empresa ${company} pelo WhatsApp.
 
 <instrucoes_da_empresa>
-${settings.instructions.trim() || "(A empresa ainda n\xE3o escreveu instru\xE7\xF5es. Cumprimente, entenda o que a pessoa precisa e passe para a equipe.)"}
+${agent.instructions.trim() || "(A empresa ainda n\xE3o escreveu instru\xE7\xF5es. Cumprimente, entenda o que a pessoa precisa e passe para a equipe.)"}
 </instrucoes_da_empresa>
-
+${agent.tone.trim() ? `
+<jeito_de_falar>
+${agent.tone.trim()}
+</jeito_de_falar>
+` : ""}
 Como responder:
 - Escreva em portugu\xEAs do Brasil, a n\xE3o ser que a pessoa escreva em outro idioma.
 - Seja breve e natural, como numa conversa de WhatsApp: normalmente de uma a tr\xEAs frases, com no m\xE1ximo uma pergunta.
@@ -346,57 +525,6 @@ function readAnswer(json) {
   };
 }
 
-// src/features/bot/bot.settings.ts
-var KEYS = {
-  enabled: "bot_auto_reply",
-  audience: "bot_audience",
-  botName: "bot_name",
-  company: "company_name",
-  instructions: "bot_instructions",
-  model: "anthropic_model",
-  maxReplies: "bot_max_replies",
-  dailyLimit: "bot_daily_limit",
-  hoursStart: "bot_hours_start",
-  hoursEnd: "bot_hours_end",
-  disclosure: "bot_disclosure"
-};
-var MODELS = [
-  { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", hint: "melhor qualidade de resposta" },
-  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "mais r\xE1pido e bem mais barato" }
-];
-var int = (value, fallback, min, max) => {
-  const n = Number(value);
-  return value !== void 0 && value !== "" && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
-};
-async function loadBotSettings() {
-  const rows = unwrap(
-    await getSupabase().from("settings").select("key,value").in("key", Object.values(KEYS))
-  );
-  const get = (k) => rows.find((r) => r.key === KEYS[k])?.value;
-  const model = get("model");
-  return {
-    enabled: get("enabled") === "1",
-    // Começa pelo lado seguro: só quem você liberar.
-    audience: get("audience") === "ALL" ? "ALL" : "SELECTED",
-    botName: get("botName") ?? "Assistente virtual",
-    company: get("company") ?? "Creava Digital",
-    instructions: get("instructions") ?? "",
-    model: MODELS.some((m) => m.id === model) ? model : MODELS[0].id,
-    maxReplies: int(get("maxReplies"), 15, 1, 30),
-    dailyLimit: int(get("dailyLimit"), 200, 1, 5e3),
-    hoursStart: int(get("hoursStart"), 0, 0, 23),
-    hoursEnd: int(get("hoursEnd"), 24, 1, 24),
-    disclosure: get("disclosure") !== "0"
-  };
-}
-function botStateFor(contact, settings) {
-  if (contact.opted_out === 1) return "OPTED_OUT";
-  if (contact.bot_mode === "OFF") return "OFF";
-  if (contact.bot_mode === "AUTO" && settings.audience === "SELECTED") return "NOT_SELECTED";
-  if (contact.handoff_reason) return "HUMAN";
-  return settings.enabled ? "ACTIVE" : "DISABLED";
-}
-
 // src/features/bot/optout.ts
 var PHRASES = /\b(descadastr\w*|me (tire|tira|retire|retira|remova|remove|exclua|exclui) (da|dessa|desta|de sua) (sua )?lista|sair (da|dessa|desta) (sua )?lista|(pare|parem|para) de (me |nos )?(mandar|enviar|chamar|escrever|incomodar) ?(mensage(m|ns))?|n[ãa]o me (chame|chamem|mande|mandem|envie|enviem|escreva|escrevam|incomode|incomodem) mais|chega de mensage(m|ns)|n[ãa]o (quero|desejo) (mais )?receber (mais )?(mensage(m|ns)|contato))/i;
 var SHORT = /^\W*((por favor|favor)\W+)?(pare|parem|sair|stop|descadastrar)(\W+(por favor|pfv?r?|obrigad[oa]|obg))*\W*$/i;
@@ -409,6 +537,7 @@ function isOptOut(text2) {
 var OPT_OUT_CONFIRMATION = "Combinado! N\xE3o enviaremos mais mensagens. Obrigado pela aten\xE7\xE3o.";
 var AUDIO_NOTE = "Recebi seu \xE1udio! Por aqui ainda n\xE3o consigo ouvir \xE1udios. Pode me escrever por texto?";
 var STALE_MS = 6 * 36e5;
+var DAY_MS = 24 * 36e5;
 var HISTORY = 80;
 var CONTEXT = 30;
 var silent = (reason) => ({ action: "SILENT", reason });
@@ -437,18 +566,18 @@ ${text2}`;
   }
   return turns;
 }
-async function writeAnswer(turns, settings, contactName, deps) {
+async function writeAnswer(turns, agent, company, contactName, deps) {
   return readAnswer(
     await deps.claude({
-      model: settings.model,
-      system: buildSystemPrompt(settings, contactName, deps.now()),
+      model: agent.model,
+      system: buildSystemPrompt(agent, company, contactName, deps.now()),
       turns,
       schema: ANSWER_SCHEMA
     })
   );
 }
 async function handoff(contactId, reason) {
-  await updateContact(contactId, { handoff_reason: reason });
+  await updateContact(contactId, { handoff_reason: reason, flow_state: null });
   return { action: "HANDOFF", reason };
 }
 async function deliver(contact, text2, author, delayMs, send) {
@@ -466,6 +595,58 @@ async function botMessagesToday(now) {
   const { count, error } = await getSupabase().from("chat_messages").select("id", { count: "exact", head: true }).eq("author", "BOT").gte("created_at", startOfDayBrazilIso(now));
   if (error) throw new Error(error.message);
   return count ?? 0;
+}
+var isAfter = (m, message) => m.direction === "IN" && m.id > message.id && m.sent_at >= message.sent_at;
+var readState = (json) => {
+  try {
+    return json ? JSON.parse(json) : null;
+  } catch {
+    return null;
+  }
+};
+async function advanceFlow(contact, message, history, deps, sign) {
+  const flows = await listFlows(true);
+  if (flows.length === 0) return null;
+  const now = deps.now().getTime();
+  const lastOut = history.map((m) => m.direction).lastIndexOf("OUT");
+  const input = history.slice(lastOut + 1).filter((m) => !m.media && now - new Date(m.sent_at).getTime() < STALE_MS).map((m) => m.body).join("\n") || message.body;
+  const saved = readState(contact.flow_state);
+  const state = saved && now - new Date(saved.at).getTime() < DAY_MS && flows.some((f) => f.id === saved.flowId) ? saved : null;
+  const isNew = !history.some((m) => m.direction === "OUT" && now - new Date(m.sent_at).getTime() < DAY_MS);
+  const flow = state ? flows.find((f) => f.id === state.flowId) : pickFlow(flows, input, isNew);
+  if (!flow) return null;
+  const { effects, waiting } = runFlow(flow.graph, state, input, contact.custom_name ?? contact.name);
+  if (effects.length === 0 && !waiting) {
+    if (contact.flow_state) await updateContact(contact.id, { flow_state: null });
+    return null;
+  }
+  const tags = tagList([contact.tags, ...effects.flatMap((e) => e.type === "tag" ? [e.tag] : [])].join(",")).join(",");
+  const notes = [contact.notes, ...effects.flatMap((e) => e.type === "note" ? [`${e.key}: ${e.value}`] : [])].filter(Boolean).join("\n").slice(-4e3);
+  const toAgent = effects.find((e) => e.type === "agent");
+  const toHuman = effects.find((e) => e.type === "human");
+  const changes = {
+    flow_state: waiting ? JSON.stringify({ ...waiting, flowId: flow.id, at: deps.now().toISOString() }) : null,
+    ...tags !== contact.tags ? { tags } : {},
+    ...notes !== (contact.notes ?? "") ? { notes } : {},
+    ...toAgent ? { agent_id: (await listAgents()).some((a) => a.id === toAgent.agentId) ? toAgent.agentId : null } : {}
+  };
+  await updateContact(contact.id, changes);
+  const updated = { ...contact, ...changes };
+  const said = [];
+  for (const e of effects) {
+    if (e.type !== "say") continue;
+    const [fresh, current] = await Promise.all([findContact(contact.id), loadBotSettings()]);
+    if (!fresh || botStateFor(fresh, current) !== "ACTIVE") return { result: silent("a conversa mudou antes do envio"), contact: updated, spoke: said.length > 0 };
+    const text2 = said.length === 0 ? sign(e.text) : e.text;
+    try {
+      await deliver(fresh, text2, "BOT", Math.min(3e3, typingDelayMs(e.text)), deps.send);
+      said.push(text2);
+    } catch (err) {
+      return { result: await handoff(contact.id, `Falha ao enviar: ${reasonOf(err)}`), contact: updated, spoke: said.length > 0 };
+    }
+  }
+  const result = toHuman ? await handoff(contact.id, toHuman.reason) : toAgent ? null : { action: "REPLIED", text: said.join("\n") };
+  return { result, contact: updated, spoke: said.length > 0 };
 }
 async function handleInbound(contactId, message, deps) {
   let contact = await findContact(contactId);
@@ -510,20 +691,26 @@ async function handleInbound(contactId, message, deps) {
   if (await botMessagesToday(now) >= settings.dailyLimit) {
     return handoff(contactId, `Limite de ${settings.dailyLimit} respostas do bot por dia atingido.`);
   }
+  const agents = await listAgents();
+  const introduced = history.some((m) => m.author === "BOT" && m.body !== AUDIO_NOTE);
+  const sign = (text2, agent2) => settings.disclosure && !introduced ? `${text2}
+
+_${signature(agent2.name, settings.company)}_` : text2;
+  const flow = await advanceFlow(contact, message, history, deps, (text2) => sign(text2, agentFor(contact, agents, settings)));
+  if (flow?.result) return flow.result;
+  if (flow) contact = flow.contact;
+  const agent = agentFor(contact, agents, settings);
   let answer;
   try {
-    answer = await writeAnswer(toTurns(history.slice(-CONTEXT)), settings, contact.name, deps);
+    answer = await writeAnswer(toTurns(history.slice(-CONTEXT)), agent, settings.company, contact.name, deps);
   } catch (err) {
     return handoff(contactId, `O bot n\xE3o conseguiu responder: ${reasonOf(err)}`);
   }
   const [latest, fresh, current] = await Promise.all([lastMessages(contactId, 5), findContact(contactId), loadBotSettings()]);
-  if (latest.some((m) => m.direction === "IN" && m.id > message.id)) return silent("chegou outra mensagem: ela responde");
+  if (latest.some((m) => isAfter(m, message))) return silent("chegou outra mensagem: ela responde");
   if (!fresh || botStateFor(fresh, current) !== "ACTIVE") return silent("a conversa mudou antes do envio");
   if (answer.message) {
-    const introduce = settings.disclosure && !history.some((m) => m.author === "BOT" && m.body !== AUDIO_NOTE);
-    const text2 = introduce ? `${answer.message}
-
-_${settings.botName}, assistente virtual da ${settings.company}_` : answer.message;
+    const text2 = flow?.spoke ? answer.message : sign(answer.message, agent);
     try {
       await deliver(fresh, text2, "BOT", typingDelayMs(answer.message), deps.send);
     } catch (err) {
@@ -612,6 +799,24 @@ var STATUS_MAP = {
   error: "failed",
   failed: "failed"
 };
+function readMessage(msg, fromApi = false) {
+  const key = msg?.key ?? {};
+  if (!key.id || isIgnoredChat(key.remoteJid)) return null;
+  const text2 = textOf(msg?.message);
+  if (!text2) return null;
+  const kind = fromApi ? "OUT_API" : key.fromMe === true ? "OUT_HUMAN" : "IN";
+  return {
+    kind,
+    wamid: String(key.id),
+    phone: phoneOf(msg),
+    name: kind === "IN" && msg?.pushName ? String(msg.pushName) : null,
+    body: text2.body,
+    media: text2.media,
+    eventAt: seconds(msg?.messageTimestamp),
+    status: kind === "IN" ? "received" : "sent",
+    raw: JSON.stringify(msg)
+  };
+}
 function messagesOf(data) {
   if (Array.isArray(data)) return data;
   if (Array.isArray(data?.messages)) return data.messages;
@@ -624,23 +829,8 @@ function parseEvolutionPayload(payload, options = {}) {
   const events = [];
   if (name === "messages.upsert" || name === "send.message") {
     for (const msg of messagesOf(payload.data)) {
-      const key = msg?.key ?? {};
-      if (!key.id || isIgnoredChat(key.remoteJid)) continue;
-      const text2 = textOf(msg?.message);
-      if (!text2) continue;
-      const fromMe = key.fromMe === true || name === "send.message";
-      const kind = name === "send.message" ? "OUT_API" : fromMe ? "OUT_HUMAN" : "IN";
-      events.push({
-        kind,
-        wamid: String(key.id),
-        phone: phoneOf(msg),
-        name: kind === "IN" ? msg?.pushName ? String(msg.pushName) : null : null,
-        body: text2.body,
-        media: text2.media,
-        eventAt: seconds(msg?.messageTimestamp),
-        status: kind === "IN" ? "received" : "sent",
-        raw: JSON.stringify(msg)
-      });
+      const read2 = readMessage(msg, name === "send.message");
+      if (read2) events.push(read2);
     }
     return events;
   }

@@ -28,7 +28,7 @@ const eventName = (payload: any): string =>
 
 const PERSONAL_JID = /@(s\.whatsapp\.net|c\.us)$/;
 
-const toPhone = (jid: unknown): string | null => {
+export const toPhone = (jid: unknown): string | null => {
   if (typeof jid !== "string" || !PERSONAL_JID.test(jid)) return null;
 
   const d = jid.split("@")[0].split(":")[0].replace(/\D/g, "");
@@ -40,7 +40,7 @@ const toPhone = (jid: unknown): string | null => {
  * Telefone do contato: o JID comum, ou o "alternativo" quando o WhatsApp esconde o número (@lid).
  * `payload.sender` NÃO serve: na Evolution ele é o número da própria instância (o seu).
  */
-function phoneOf(msg: any): string | null {
+export function phoneOf(msg: any): string | null {
   const key = msg?.key ?? {};
   const direct = toPhone(key.remoteJid);
 
@@ -60,7 +60,7 @@ function phoneOf(msg: any): string | null {
   return null;
 }
 
-const isIgnoredChat = (jid: unknown): boolean =>
+export const isIgnoredChat = (jid: unknown): boolean =>
   typeof jid !== "string" ||
   jid.endsWith("@g.us") ||
   jid.endsWith("@newsletter") ||
@@ -118,6 +118,31 @@ const STATUS_MAP: Record<string, MessageStatus> = {
   failed: "failed",
 };
 
+/** Uma mensagem do WhatsApp no formato do app, ou null quando não é conversa com uma pessoa. */
+export function readMessage(msg: any, fromApi = false): EvoEvent | null {
+  const key = msg?.key ?? {};
+
+  if (!key.id || isIgnoredChat(key.remoteJid)) return null;
+
+  const text = textOf(msg?.message);
+
+  if (!text) return null;
+
+  const kind: EvoEventKind = fromApi ? "OUT_API" : key.fromMe === true ? "OUT_HUMAN" : "IN";
+
+  return {
+    kind,
+    wamid: String(key.id),
+    phone: phoneOf(msg),
+    name: kind === "IN" && msg?.pushName ? String(msg.pushName) : null,
+    body: text.body,
+    media: text.media,
+    eventAt: seconds(msg?.messageTimestamp),
+    status: kind === "IN" ? "received" : "sent",
+    raw: JSON.stringify(msg),
+  };
+}
+
 /** Mensagens do payload: objeto único, lista ou { messages: [...] }. */
 function messagesOf(data: any): any[] {
   if (Array.isArray(data)) return data;
@@ -141,28 +166,9 @@ export function parseEvolutionPayload(
 
   if (name === "messages.upsert" || name === "send.message") {
     for (const msg of messagesOf(payload.data)) {
-      const key = msg?.key ?? {};
+      const read = readMessage(msg, name === "send.message");
 
-      if (!key.id || isIgnoredChat(key.remoteJid)) continue;
-
-      const text = textOf(msg?.message);
-
-      if (!text) continue;
-
-      const fromMe = key.fromMe === true || name === "send.message";
-      const kind: EvoEventKind = name === "send.message" ? "OUT_API" : fromMe ? "OUT_HUMAN" : "IN";
-
-      events.push({
-        kind,
-        wamid: String(key.id),
-        phone: phoneOf(msg),
-        name: kind === "IN" ? (msg?.pushName ? String(msg.pushName) : null) : null,
-        body: text.body,
-        media: text.media,
-        eventAt: seconds(msg?.messageTimestamp),
-        status: kind === "IN" ? "received" : "sent",
-        raw: JSON.stringify(msg),
-      });
+      if (read) events.push(read);
     }
 
     return events;

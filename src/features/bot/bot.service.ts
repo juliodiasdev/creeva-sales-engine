@@ -4,10 +4,16 @@ import { findContact, finishSending, insertMessage, lastMessages, markFailed, up
 import type { Contact, Message } from "../chat/chat.types";
 import { typingDelayMs } from "../evolution/evolution.api";
 
+import { tagList } from "../chat/display";
+import { pickFlow, runFlow } from "../flow/engine";
+import type { FlowState } from "../flow/engine";
+import { listFlows } from "../flow/flows";
+
+import { agentFor, listAgents, signature } from "./agents";
+import type { Agent } from "./agents";
 import { ANSWER_SCHEMA, buildSystemPrompt, readAnswer } from "./bot.prompt";
 import type { BotAnswer } from "./bot.prompt";
 import { botStateFor, loadBotSettings } from "./bot.settings";
-import type { BotSettings } from "./bot.settings";
 import { isOptOut } from "./optout";
 
 /**
@@ -21,6 +27,7 @@ export const AUDIO_NOTE = "Recebi seu áudio! Por aqui ainda não consigo ouvir 
 
 /** Mensagem mais velha que isto (número ficou desconectado e voltou) não recebe resposta automática. */
 const STALE_MS = 6 * 3_600_000;
+const DAY_MS = 24 * 3_600_000;
 /** Mensagens lidas para as contagens, e quantas delas vão para o Claude. */
 const HISTORY = 80;
 const CONTEXT = 30;
@@ -80,17 +87,18 @@ export function toTurns(messages: Pick<Message, "direction" | "body" | "media">[
   return turns;
 }
 
-/** Pede ao Claude a próxima resposta. Também é o que a tela Bot usa em "Testar". */
+/** Pede ao Claude a próxima resposta. Também é o que a tela Agentes usa no teste. */
 export async function writeAnswer(
   turns: ClaudeTurn[],
-  settings: Pick<BotSettings, "botName" | "company" | "instructions" | "model">,
+  agent: Omit<Agent, "id">,
+  company: string,
   contactName: string | null,
   deps: Pick<BotDeps, "claude" | "now">,
 ): Promise<BotAnswer> {
   return readAnswer(
     await deps.claude({
-      model: settings.model,
-      system: buildSystemPrompt(settings, contactName, deps.now()),
+      model: agent.model,
+      system: buildSystemPrompt(agent, company, contactName, deps.now()),
       turns,
       schema: ANSWER_SCHEMA,
     }),
@@ -98,7 +106,7 @@ export async function writeAnswer(
 }
 
 async function handoff(contactId: number, reason: string): Promise<BotResult> {
-  await updateContact(contactId, { handoff_reason: reason });
+  await updateContact(contactId, { handoff_reason: reason, flow_state: null });
 
   return { action: "HANDOFF", reason };
 }
@@ -135,6 +143,89 @@ async function botMessagesToday(now: Date): Promise<number> {
   if (error) throw new Error(error.message);
 
   return count ?? 0;
+}
+
+/** Outra mensagem da pessoa depois desta (histórico antigo também ganha id novo, por isso a data). */
+const isAfter = (m: Message, message: Message) => m.direction === "IN" && m.id > message.id && m.sent_at >= message.sent_at;
+
+const readState = (json: string | null): FlowState | null => {
+  try {
+    return json ? (JSON.parse(json) as FlowState) : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Leva a pessoa adiante no fluxo dela, ou começa um. Sem fluxo, devolve null e o agente responde.
+ * Sem `result`, o fluxo terminou num agente, que responde a mesma mensagem.
+ */
+async function advanceFlow(
+  contact: Contact,
+  message: Message,
+  history: Message[],
+  deps: BotDeps,
+  sign: (text: string) => string,
+): Promise<{ result: BotResult | null; contact: Contact; spoke: boolean } | null> {
+  const flows = await listFlows(true);
+
+  if (flows.length === 0) return null;
+
+  const now = deps.now().getTime();
+  const lastOut = history.map((m) => m.direction).lastIndexOf("OUT");
+  const input = history.slice(lastOut + 1).filter((m) => !m.media && now - new Date(m.sent_at).getTime() < STALE_MS).map((m) => m.body).join("\n") || message.body;
+  const saved = readState(contact.flow_state);
+  const state = saved && now - new Date(saved.at).getTime() < DAY_MS && flows.some((f) => f.id === saved.flowId) ? saved : null;
+  const isNew = !history.some((m) => m.direction === "OUT" && now - new Date(m.sent_at).getTime() < DAY_MS);
+  const flow = state ? flows.find((f) => f.id === state.flowId)! : pickFlow(flows, input, isNew);
+
+  if (!flow) return null;
+
+  const { effects, waiting } = runFlow(flow.graph, state, input, contact.custom_name ?? contact.name);
+
+  if (effects.length === 0 && !waiting) {
+    if (contact.flow_state) await updateContact(contact.id, { flow_state: null });
+
+    return null;
+  }
+
+  const tags = tagList([contact.tags, ...effects.flatMap((e) => (e.type === "tag" ? [e.tag] : []))].join(",")).join(",");
+  const notes = [contact.notes, ...effects.flatMap((e) => (e.type === "note" ? [`${e.key}: ${e.value}`] : []))].filter(Boolean).join("\n").slice(-4000);
+  const toAgent = effects.find((e) => e.type === "agent");
+  const toHuman = effects.find((e) => e.type === "human");
+  const changes = {
+    flow_state: waiting ? JSON.stringify({ ...waiting, flowId: flow.id, at: deps.now().toISOString() } satisfies FlowState) : null,
+    ...(tags !== contact.tags ? { tags } : {}),
+    ...(notes !== (contact.notes ?? "") ? { notes } : {}),
+    ...(toAgent ? { agent_id: (await listAgents()).some((a) => a.id === toAgent.agentId) ? toAgent.agentId : null } : {}),
+  };
+
+  // Grava antes de falar: se a pessoa responder rápido, o fluxo já está no lugar certo.
+  await updateContact(contact.id, changes);
+
+  const updated = { ...contact, ...changes };
+  const said: string[] = [];
+
+  for (const e of effects) {
+    if (e.type !== "say") continue;
+
+    const [fresh, current] = await Promise.all([findContact(contact.id), loadBotSettings()]);
+
+    if (!fresh || botStateFor(fresh, current) !== "ACTIVE") return { result: silent("a conversa mudou antes do envio"), contact: updated, spoke: said.length > 0 };
+
+    const text = said.length === 0 ? sign(e.text) : e.text;
+
+    try {
+      await deliver(fresh, text, "BOT", Math.min(3_000, typingDelayMs(e.text)), deps.send);
+      said.push(text);
+    } catch (err) {
+      return { result: await handoff(contact.id, `Falha ao enviar: ${reasonOf(err)}`), contact: updated, spoke: said.length > 0 };
+    }
+  }
+
+  const result: BotResult | null = toHuman ? await handoff(contact.id, toHuman.reason) : toAgent ? null : { action: "REPLIED", text: said.join("\n") };
+
+  return { result, contact: updated, spoke: said.length > 0 };
 }
 
 /** Trata uma mensagem recebida que acabou de ser gravada. */
@@ -206,10 +297,21 @@ export async function handleInbound(contactId: number, message: Message, deps: B
     return handoff(contactId, `Limite de ${settings.dailyLimit} respostas do bot por dia atingido.`);
   }
 
+  const agents = await listAgents();
+  const introduced = history.some((m) => m.author === "BOT" && m.body !== AUDIO_NOTE);
+  const sign = (text: string, agent: Agent) =>
+    settings.disclosure && !introduced ? `${text}\n\n_${signature(agent.name, settings.company)}_` : text;
+
+  const flow = await advanceFlow(contact, message, history, deps, (text) => sign(text, agentFor(contact!, agents, settings)));
+
+  if (flow?.result) return flow.result;
+  if (flow) contact = flow.contact;
+
+  const agent = agentFor(contact, agents, settings);
   let answer: BotAnswer;
 
   try {
-    answer = await writeAnswer(toTurns(history.slice(-CONTEXT)), settings, contact.name, deps);
+    answer = await writeAnswer(toTurns(history.slice(-CONTEXT)), agent, settings.company, contact.name, deps);
   } catch (err) {
     return handoff(contactId, `O bot não conseguiu responder: ${reasonOf(err)}`);
   }
@@ -217,12 +319,11 @@ export async function handleInbound(contactId: number, message: Message, deps: B
   // Enquanto o Claude escrevia: chegou mais uma mensagem, você assumiu ou desligou o bot?
   const [latest, fresh, current] = await Promise.all([lastMessages(contactId, 5), findContact(contactId), loadBotSettings()]);
 
-  if (latest.some((m) => m.direction === "IN" && m.id > message.id)) return silent("chegou outra mensagem: ela responde");
+  if (latest.some((m) => isAfter(m, message))) return silent("chegou outra mensagem: ela responde");
   if (!fresh || botStateFor(fresh, current) !== "ACTIVE") return silent("a conversa mudou antes do envio");
 
   if (answer.message) {
-    const introduce = settings.disclosure && !history.some((m) => m.author === "BOT" && m.body !== AUDIO_NOTE);
-    const text = introduce ? `${answer.message}\n\n_${settings.botName}, assistente virtual da ${settings.company}_` : answer.message;
+    const text = flow?.spoke ? answer.message : sign(answer.message, agent);
 
     try {
       await deliver(fresh, text, "BOT", typingDelayMs(answer.message), deps.send);

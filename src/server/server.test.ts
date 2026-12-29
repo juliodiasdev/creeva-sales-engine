@@ -14,7 +14,9 @@ vi.mock("../lib/supabase", async () => {
 import { AUDIO_NOTE, OPT_OUT_CONFIRMATION, toTurns, withinHours } from "../features/bot/bot.service";
 import type { BotDeps } from "../features/bot/bot.service";
 import { loadBotSettings, saveBotSettings } from "../features/bot/bot.settings";
+import { createAgent } from "../features/bot/agents";
 import { isOptOut } from "../features/bot/optout";
+import { createFlow, menuTemplate, updateFlow } from "../features/flow/flows";
 import { claudeClient } from "../features/ai/anthropic.client";
 import { ensureContact, insertMessage, lastMessages, updateContact } from "../features/chat/chat.repository";
 
@@ -244,7 +246,8 @@ describe("webhook", () => {
   });
 
   it("primeira resposta se apresenta, as outras não", async () => {
-    await saveBotSettings({ disclosure: true, botName: "Lia", company: "Loja" });
+    await createAgent({ name: "Lia", tone: "", instructions: "", model: "claude-haiku-5-5" });
+    await saveBotSettings({ disclosure: true, company: "Loja" });
     await say("A", "Oi");
     await say("B", "Tem site?");
 
@@ -278,6 +281,61 @@ describe("webhook", () => {
     await status("READ");
     await status("DELIVERY_ACK");
     expect(messages()[1].status).toBe("read");
+  });
+
+  it("cada pessoa pode ter um agente; sem escolha, vale o padrão", async () => {
+    await createAgent({ name: "Lia", tone: "", instructions: "", model: "claude-sonnet-5-6" });
+    const suporte = await createAgent({ name: "Rui", tone: "Calmo", instructions: "", model: "claude-haiku-5-5" });
+
+    await say("A", "Oi");
+    expect(claude.mock.calls[0][0].system).toContain("Você é Lia");
+    await updateContact(contact().id, { agent_id: suporte.id });
+    await say("B", "Oi");
+    expect(claude.mock.calls[1][0].system).toContain("Você é Rui");
+    await updateContact(contact().id, { agent_id: null });
+    await saveBotSettings({ agentId: suporte.id });
+    await say("C", "Oi");
+    expect(claude.mock.calls[2][0].system).toContain("Você é Rui");
+  });
+
+  it("fluxo: menu, pergunta, anotação e agente; só roda quando está ligado", async () => {
+    const lia = await createAgent({ name: "Lia", tone: "", instructions: "", model: "claude-sonnet-5-6" });
+    const graph = menuTemplate();
+
+    graph.nodes.find((n) => n.type === "agent")!.data.agentId = lia.id;
+    const flow = await createFlow("Menu", graph);
+
+    await say("A", "Oi");
+    expect(claude).toHaveBeenCalledTimes(1);
+
+    db.exec("DELETE FROM chat_messages");
+    await updateFlow(flow.id, { active: 1 });
+    await say("B", "Oi");
+    expect(claude).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[1][1]).toBe("Olá, Maria! Como posso ajudar?\n\n1. Conhecer os serviços\n2. Falar com uma pessoa");
+
+    await say("C", "1");
+    expect(send.mock.calls[2][1]).toBe("Qual serviço você procura?");
+    await say("D", "Um site");
+    expect(contact()).toMatchObject({ notes: "Interesse: Um site", agent_id: lia.id, flow_state: null });
+    expect(claude).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(4);
+
+    await say("E", "Quanto custa?");
+    expect(claude).toHaveBeenCalledTimes(3);
+  });
+
+  it("fluxo que passa para uma pessoa silencia o bot; se você assume no meio, o fluxo para", async () => {
+    const flow = await createFlow("Menu", menuTemplate());
+
+    await updateFlow(flow.id, { active: 1 });
+    await say("A", "Oi");
+    await say("B", "falar com uma pessoa");
+    expect(send.mock.calls[1][1]).toBe("Certo! Vou chamar uma pessoa da equipe.");
+    expect(contact()).toMatchObject({ handoff_reason: "O fluxo passou a conversa para você.", flow_state: null });
+    await say("C", "Oi?");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(claude).not.toHaveBeenCalled();
   });
 
   it("mensagem antiga que chega depois não troca a prévia da lista", async () => {
@@ -356,6 +414,49 @@ describe("evolution-send", () => {
     expect(sent.url).toBe("https://x.supabase.co/functions/v1/evolution-webhook");
   });
 
+  const ago = (minutes: number) => Math.floor(Date.now() / 1000) - minutes * 60;
+  const wa = (id: string, text: string, minutes: number, key: object = {}) => ({ key: { id, remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: false, ...key }, message: { conversation: text }, messageTimestamp: ago(minutes) });
+
+  it("puxar do WhatsApp: agenda e conversas, uma linha por pessoa, sem grupos nem duplicar", async () => {
+    const c = await ensureContact(PHONE, "Perfil");
+    await insertMessage({ contactId: c.id, wamid: "velha", direction: "IN", author: "CONTACT", body: "Antes", status: "received", sentAt: new Date(ago(600) * 1000).toISOString() });
+    db.prepare("UPDATE chat_contacts SET custom_name = 'Meu nome', bot_mode = 'ON'").run();
+
+    evo.mockImplementation(async (url: string) => reply(url.includes("findContacts")
+      ? [
+          { remoteJid: `${PHONE}@s.whatsapp.net`, pushName: "Maria Agenda", profilePicUrl: "https://pps.whatsapp.net/a.jpg" },
+          { remoteJid: "5565988887777@s.whatsapp.net", pushName: "João", profilePicUrl: null },
+          { remoteJid: "5565911112222@s.whatsapp.net", pushName: "5565911112222" },
+          { remoteJid: "123@g.us", pushName: "Família" },
+        ]
+      : [
+          { remoteJid: "777@lid", pushName: null, lastMessage: wa("L1", "Pelo identificador", 60, { remoteJid: "777@lid", remoteJidAlt: "556592250342@s.whatsapp.net", fromMe: true }) },
+          { remoteJid: `${PHONE}@s.whatsapp.net`, lastMessage: wa("L0", "Mais velha", 90) },
+          { remoteJid: "123@g.us", lastMessage: wa("G", "grupo", 5, { remoteJid: "123@g.us" }) },
+          { remoteJid: "5565933334444@s.whatsapp.net", lastMessage: wa("N", "Agora", 0, { remoteJid: "5565933334444@s.whatsapp.net" }) },
+        ]));
+
+    for (let i = 0; i < 2; i++) expect((await call({ action: "sync" })).body).toEqual({ ok: true, contacts: 3, chats: 2 });
+
+    const all = db.prepare("SELECT * FROM chat_contacts ORDER BY id").all() as any[];
+
+    expect(all).toHaveLength(3);
+    expect(all[0]).toMatchObject({ name: "Maria Agenda", custom_name: "Meu nome", bot_mode: "ON", photo_url: "https://pps.whatsapp.net/a.jpg", chat_jid: "777@lid", last_message: "Pelo identificador", last_direction: "OUT" });
+    expect(all.find((x) => x.name === "João").last_message).toBeNull();
+    // A que acabou de chegar fica para o webhook, senão o bot não responderia.
+    expect(messages().map((m) => [m.wamid, m.seen])).toEqual([["velha", 0], ["L1", 1]]);
+    expect((await call({ action: "status" })).body.synced).toBe(true);
+  });
+
+  it("abrir a conversa traz as mensagens antigas, já como lidas", async () => {
+    const c = await ensureContact(PHONE);
+
+    evo.mockImplementation(async () => reply({ messages: { records: [wa("H2", "Tudo bem?", 50), wa("H1", "Oi", 60, { fromMe: true })] } }));
+    expect((await call({ action: "history", contactId: c.id })).body.count).toBe(2);
+    await call({ action: "history", contactId: c.id });
+    expect((await lastMessages(c.id, 9)).map((m) => [m.author, m.body, m.seen])).toEqual([["PHONE", "Oi", 1], ["CONTACT", "Tudo bem?", 1]]);
+  });
+
   it("nova conversa: só com número que tem WhatsApp", async () => {
     evo.mockResolvedValueOnce(reply([{ number: PHONE, exists: false }]));
     expect((await call({ action: "start", phone: "65 99225-0342" })).body.error).toMatch(/não tem WhatsApp/);
@@ -387,11 +488,12 @@ describe("evolution-send", () => {
     expect((await call({ action: "claude-status" })).body).toEqual({ ok: true, configured: true });
   });
 
-  it("testar o bot usa o texto ainda não salvo e não manda nada ao WhatsApp", async () => {
-    const res = await call({ action: "bot-test", instructions: "Abrimos às 8h", turns: [{ role: "user", content: "Que horas abre?" }] });
+  it("testar o agente usa o texto ainda não salvo e não manda nada ao WhatsApp", async () => {
+    const res = await call({ action: "bot-test", agent: { name: "Lia", tone: "Animada", instructions: "Abrimos às 8h", model: "claude-haiku-5-5" }, turns: [{ role: "user", content: "Que horas abre?" }] });
 
     expect(res.body.answer.message).toBe("Olá! Como posso ajudar?");
-    expect(claude.mock.calls[0][0].system).toContain("Abrimos às 8h");
+    expect(claude.mock.calls[0][0].model).toBe("claude-haiku-5-5");
+    for (const part of ["Você é Lia", "Animada", "Abrimos às 8h"]) expect(claude.mock.calls[0][0].system).toContain(part);
     expect(evo).not.toHaveBeenCalled();
     expect(messages()).toHaveLength(0);
   });
@@ -399,7 +501,7 @@ describe("evolution-send", () => {
 
 describe("peças do bot", () => {
   it("configuração inicial é a segura: desligado e só para liberados", async () => {
-    expect(await loadBotSettings()).toMatchObject({ enabled: false, audience: "SELECTED", model: "claude-sonnet-5-6", hoursStart: 0, hoursEnd: 24 });
+    expect(await loadBotSettings()).toMatchObject({ enabled: false, audience: "SELECTED", agentId: null, hoursStart: 0, hoursEnd: 24 });
   });
 
   it("histórico para o Claude: começa pela pessoa e alterna", () => {
@@ -445,7 +547,7 @@ describe("arquivos gerados e banco", () => {
   it("as tabelas dos testes têm as mesmas colunas do schema.sql", () => {
     const sql = fs.readFileSync(path.join(root, "supabase/schema.sql"), "utf8");
 
-    for (const table of ["settings", "app_secrets", "chat_contacts", "chat_messages"]) {
+    for (const table of ["settings", "app_secrets", "chat_agents", "chat_flows", "chat_contacts", "chat_messages"]) {
       const body = sql.match(new RegExp(`create table if not exists ${table} \\(([\\s\\S]*?)\\n\\);`))![1];
       const columns = [...body.matchAll(/^ {2}([a-z_]+) /gm)].map((m) => m[1]);
       const actual = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);

@@ -13,10 +13,10 @@ import { updateContact } from "./chat.repository";
 import type { Contact, Message } from "./chat.types";
 import { clock, contactName, dayLabel } from "./display";
 import { formatPhone } from "./phone";
-import { sendMessage } from "./server.client";
+import { fetchHistory, sendMessage } from "./server.client";
 
 const STATE: Record<BotState, string> = {
-  ACTIVE: "Bot atendendo",
+  ACTIVE: "",
   HUMAN: "Com você",
   OFF: "Bot pausado aqui",
   NOT_SELECTED: "Só você responde",
@@ -26,6 +26,8 @@ const STATE: Record<BotState, string> = {
 
 const AUTHOR: Partial<Record<Message["author"], string>> = { BOT: "Bot", PHONE: "Pelo celular" };
 const PAGE = 60;
+/** Conversas cujo histórico já foi pedido ao WhatsApp nesta sessão. */
+const asked = new Set<number>();
 
 function Ticks({ status }: { status: Message["status"] }) {
   const props = { size: 15, strokeWidth: 2.2 };
@@ -43,13 +45,15 @@ function Ticks({ status }: { status: Message["status"] }) {
 interface Props {
   contact: Contact;
   settings: BotSettings;
+  agentName: string;
+  connected: boolean;
   version: number;
   detailsOpen: boolean;
   onToggleDetails: () => void;
   onChanged: () => Promise<void>;
 }
 
-export function Thread({ contact, settings, version, detailsOpen, onToggleDetails, onChanged }: Props) {
+export function Thread({ contact, settings, agentName, connected, version, detailsOpen, onToggleDetails, onChanged }: Props) {
   const [messages, setMessages] = useState<Message[] | null>(null);
   const [limit, setLimit] = useState(PAGE);
   const [draft, setDraft] = useState("");
@@ -74,6 +78,14 @@ export function Thread({ contact, settings, version, detailsOpen, onToggleDetail
   useEffect(() => {
     void load();
   }, [load, version]);
+
+  useEffect(() => {
+    if (!connected || asked.has(contact.id)) return;
+
+    asked.add(contact.id);
+    // Sem o histórico a conversa continua funcionando: tenta de novo na próxima abertura.
+    fetchHistory(contact.id).then((r) => r.count > 0 && void load(), () => asked.delete(contact.id));
+  }, [contact.id, connected, load]);
 
   // Só marca como lida com a janela à vista.
   useEffect(() => {
@@ -151,12 +163,12 @@ export function Thread({ contact, settings, version, detailsOpen, onToggleDetail
   }
 
   const giveToBot = () =>
-    change({ bot_mode: contact.bot_mode === "AUTO" && settings.audience === "ALL" ? "AUTO" : "ON", handoff_reason: null, bot_since: new Date().toISOString() });
+    change({ bot_mode: contact.bot_mode === "AUTO" && settings.audience === "ALL" ? "AUTO" : "ON", handoff_reason: null, bot_since: new Date().toISOString(), flow_state: null });
 
   return (
     <section className="thread" aria-label={`Conversa com ${name}`}>
       <header className="thread-head">
-        <Avatar name={name} />
+        <Avatar name={name} photo={contact.photo_url} />
         <div className="thread-title">
           <h2>{name}</h2>
           <span>{formatPhone(contact.phone)}</span>
@@ -164,7 +176,7 @@ export function Thread({ contact, settings, version, detailsOpen, onToggleDetail
 
         <span className="state" data-state={state}>
           {state === "ACTIVE" ? <Bot size={15} strokeWidth={2} aria-hidden="true" /> : <Hand size={14} strokeWidth={2} aria-hidden="true" />}
-          {STATE[state]}
+          {state === "ACTIVE" ? `${agentName} atendendo` : STATE[state]}
         </span>
 
         {state === "ACTIVE" && (

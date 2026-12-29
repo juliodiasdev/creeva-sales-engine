@@ -387,6 +387,71 @@ async function downloadMedia(cfg, message, fetchImpl) {
 async function logoutInstance(cfg, fetchImpl) {
   must(await evoRequest(cfg, "DELETE", `/instance/logout/${enc(cfg.instance)}`, void 0, fetchImpl));
 }
+async function listWaContacts(cfg, fetchImpl) {
+  const data = must(await evoRequest(cfg, "POST", `/chat/findContacts/${enc(cfg.instance)}`, { where: {} }, fetchImpl));
+  return Array.isArray(data) ? data : [];
+}
+async function listWaChats(cfg, fetchImpl) {
+  const data = must(await evoRequest(cfg, "POST", `/chat/findChats/${enc(cfg.instance)}`, {}, fetchImpl));
+  return Array.isArray(data) ? data : [];
+}
+async function listWaMessages(cfg, remoteJid, limit, fetchImpl) {
+  const data = must(
+    await evoRequest(cfg, "POST", `/chat/findMessages/${enc(cfg.instance)}`, { where: { key: { remoteJid } }, page: 1, offset: limit }, fetchImpl)
+  );
+  const list = data?.messages?.records ?? data?.messages ?? data;
+  return Array.isArray(list) ? list : [];
+}
+
+// src/features/bot/bot.settings.ts
+var KEYS = {
+  enabled: "bot_auto_reply",
+  audience: "bot_audience",
+  company: "company_name",
+  agentId: "bot_agent_id",
+  maxReplies: "bot_max_replies",
+  dailyLimit: "bot_daily_limit",
+  hoursStart: "bot_hours_start",
+  hoursEnd: "bot_hours_end",
+  disclosure: "bot_disclosure"
+};
+var MODELS = [
+  { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", hint: "melhor qualidade de resposta" },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "mais r\xE1pido e bem mais barato" }
+];
+var MAX_INSTRUCTIONS = 12e3;
+var int = (value, fallback, min, max) => {
+  const n = Number(value);
+  return value !== void 0 && value !== "" && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+};
+async function loadBotSettings() {
+  const rows = unwrap(
+    await getSupabase().from("settings").select("key,value").in("key", Object.values(KEYS))
+  );
+  const get = (k) => rows.find((r) => r.key === KEYS[k])?.value;
+  return {
+    enabled: get("enabled") === "1",
+    // Começa pelo lado seguro: só quem você liberar.
+    audience: get("audience") === "ALL" ? "ALL" : "SELECTED",
+    company: get("company") ?? "Creava Digital",
+    agentId: Number(get("agentId")) || null,
+    maxReplies: int(get("maxReplies"), 15, 1, 30),
+    dailyLimit: int(get("dailyLimit"), 200, 1, 5e3),
+    hoursStart: int(get("hoursStart"), 0, 0, 23),
+    hoursEnd: int(get("hoursEnd"), 24, 1, 24),
+    disclosure: get("disclosure") !== "0"
+  };
+}
+function botStateFor(contact, settings) {
+  if (contact.opted_out === 1) return "OPTED_OUT";
+  if (contact.bot_mode === "OFF") return "OFF";
+  if (contact.bot_mode === "AUTO" && settings.audience === "SELECTED") return "NOT_SELECTED";
+  if (contact.handoff_reason) return "HUMAN";
+  return settings.enabled ? "ACTIVE" : "DISABLED";
+}
+
+// src/features/bot/agents.ts
+var FALLBACK = { id: 0, name: "Assistente virtual", tone: "", instructions: "", model: MODELS[0].id };
 
 // src/features/bot/bot.prompt.ts
 var ANSWER_SCHEMA = {
@@ -400,13 +465,17 @@ var ANSWER_SCHEMA = {
   additionalProperties: false
 };
 var when = (now) => new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "full", timeStyle: "short" }).format(now);
-function buildSystemPrompt(settings, contactName, now) {
-  return `Voc\xEA \xE9 ${settings.botName}, que atende clientes da empresa ${settings.company} pelo WhatsApp.
+function buildSystemPrompt(agent, company, contactName, now) {
+  return `Voc\xEA \xE9 ${agent.name}, que atende clientes da empresa ${company} pelo WhatsApp.
 
 <instrucoes_da_empresa>
-${settings.instructions.trim() || "(A empresa ainda n\xE3o escreveu instru\xE7\xF5es. Cumprimente, entenda o que a pessoa precisa e passe para a equipe.)"}
+${agent.instructions.trim() || "(A empresa ainda n\xE3o escreveu instru\xE7\xF5es. Cumprimente, entenda o que a pessoa precisa e passe para a equipe.)"}
 </instrucoes_da_empresa>
-
+${agent.tone.trim() ? `
+<jeito_de_falar>
+${agent.tone.trim()}
+</jeito_de_falar>
+` : ""}
 Como responder:
 - Escreva em portugu\xEAs do Brasil, a n\xE3o ser que a pessoa escreva em outro idioma.
 - Seja breve e natural, como numa conversa de WhatsApp: normalmente de uma a tr\xEAs frases, com no m\xE1ximo uma pergunta.
@@ -437,65 +506,14 @@ function readAnswer(json2) {
   };
 }
 
-// src/features/bot/bot.settings.ts
-var KEYS = {
-  enabled: "bot_auto_reply",
-  audience: "bot_audience",
-  botName: "bot_name",
-  company: "company_name",
-  instructions: "bot_instructions",
-  model: "anthropic_model",
-  maxReplies: "bot_max_replies",
-  dailyLimit: "bot_daily_limit",
-  hoursStart: "bot_hours_start",
-  hoursEnd: "bot_hours_end",
-  disclosure: "bot_disclosure"
-};
-var MODELS = [
-  { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", hint: "melhor qualidade de resposta" },
-  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "mais r\xE1pido e bem mais barato" }
-];
-var MAX_INSTRUCTIONS = 12e3;
-var int = (value, fallback, min, max) => {
-  const n = Number(value);
-  return value !== void 0 && value !== "" && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
-};
-async function loadBotSettings() {
-  const rows = unwrap(
-    await getSupabase().from("settings").select("key,value").in("key", Object.values(KEYS))
-  );
-  const get = (k) => rows.find((r) => r.key === KEYS[k])?.value;
-  const model = get("model");
-  return {
-    enabled: get("enabled") === "1",
-    // Começa pelo lado seguro: só quem você liberar.
-    audience: get("audience") === "ALL" ? "ALL" : "SELECTED",
-    botName: get("botName") ?? "Assistente virtual",
-    company: get("company") ?? "Creava Digital",
-    instructions: get("instructions") ?? "",
-    model: MODELS.some((m) => m.id === model) ? model : MODELS[0].id,
-    maxReplies: int(get("maxReplies"), 15, 1, 30),
-    dailyLimit: int(get("dailyLimit"), 200, 1, 5e3),
-    hoursStart: int(get("hoursStart"), 0, 0, 23),
-    hoursEnd: int(get("hoursEnd"), 24, 1, 24),
-    disclosure: get("disclosure") !== "0"
-  };
-}
-function botStateFor(contact, settings) {
-  if (contact.opted_out === 1) return "OPTED_OUT";
-  if (contact.bot_mode === "OFF") return "OFF";
-  if (contact.bot_mode === "AUTO" && settings.audience === "SELECTED") return "NOT_SELECTED";
-  if (contact.handoff_reason) return "HUMAN";
-  return settings.enabled ? "ACTIVE" : "DISABLED";
-}
-
 // src/features/bot/bot.service.ts
 var STALE_MS = 6 * 36e5;
-async function writeAnswer(turns, settings, contactName, deps) {
+var DAY_MS = 24 * 36e5;
+async function writeAnswer(turns, agent, company, contactName, deps) {
   return readAnswer(
     await deps.claude({
-      model: settings.model,
-      system: buildSystemPrompt(settings, contactName, deps.now()),
+      model: agent.model,
+      system: buildSystemPrompt(agent, company, contactName, deps.now()),
       turns,
       schema: ANSWER_SCHEMA
     })
@@ -516,6 +534,183 @@ async function takeOver(contact, reason) {
   if (botStateFor(contact, { ...await loadBotSettings(), enabled: true }) === "ACTIVE") {
     await updateContact(contact.id, { handoff_reason: reason });
   }
+}
+
+// src/features/evolution/evolution.webhook.ts
+var PERSONAL_JID = /@(s\.whatsapp\.net|c\.us)$/;
+var toPhone = (jid) => {
+  if (typeof jid !== "string" || !PERSONAL_JID.test(jid)) return null;
+  const d = jid.split("@")[0].split(":")[0].replace(/\D/g, "");
+  return d.length >= 10 && d.length <= 15 ? d : null;
+};
+function phoneOf(msg) {
+  const key = msg?.key ?? {};
+  const direct = toPhone(key.remoteJid);
+  if (direct) return direct;
+  if (typeof key.remoteJid === "string" && key.remoteJid.endsWith("@lid")) {
+    return toPhone(key.remoteJidAlt) ?? toPhone(msg?.remoteJidAlt) ?? toPhone(key.senderPn) ?? toPhone(msg?.senderPn) ?? // Sem o número, o próprio identificador: dá para conversar, e a mensagem não se perde.
+    key.remoteJid;
+  }
+  return null;
+}
+var isIgnoredChat = (jid) => typeof jid !== "string" || jid.endsWith("@g.us") || jid.endsWith("@newsletter") || jid === "status@broadcast" || jid.endsWith("@broadcast");
+var seconds = (ts) => {
+  const raw = typeof ts === "object" && ts !== null ? ts.low ?? ts.toString?.() : ts;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? new Date(n * 1e3).toISOString() : null;
+};
+function textOf(message) {
+  if (!message || typeof message !== "object") return null;
+  if (message.protocolMessage || message.reactionMessage || message.senderKeyDistributionMessage) {
+    return null;
+  }
+  const m = message.ephemeralMessage?.message ?? message.viewOnceMessage?.message ?? message.viewOnceMessageV2?.message ?? message;
+  const plain = m.conversation ?? m.extendedTextMessage?.text ?? m.buttonsResponseMessage?.selectedDisplayText ?? m.templateButtonReplyMessage?.selectedDisplayText ?? m.listResponseMessage?.title;
+  if (typeof plain === "string" && plain.trim()) return { body: plain, media: null };
+  const caption = (part) => typeof part?.caption === "string" && part.caption.trim() ? part.caption : null;
+  const doc = m.documentMessage ?? m.documentWithCaptionMessage?.message?.documentMessage;
+  if (m.audioMessage) return { body: "\xC1udio", media: "audio" };
+  if (m.imageMessage) return { body: caption(m.imageMessage) ?? "Foto", media: "image" };
+  if (m.videoMessage) return { body: caption(m.videoMessage) ?? "V\xEDdeo", media: "video" };
+  if (doc) return { body: caption(doc) ?? doc.fileName ?? doc.title ?? "Documento", media: "document" };
+  if (m.stickerMessage) return { body: "Figurinha", media: "sticker" };
+  if (m.locationMessage || m.liveLocationMessage) return { body: "Localiza\xE7\xE3o", media: "location" };
+  if (m.contactMessage || m.contactsArrayMessage) return { body: "Contato", media: "contact" };
+  return null;
+}
+function readMessage(msg, fromApi = false) {
+  const key = msg?.key ?? {};
+  if (!key.id || isIgnoredChat(key.remoteJid)) return null;
+  const text = textOf(msg?.message);
+  if (!text) return null;
+  const kind = fromApi ? "OUT_API" : key.fromMe === true ? "OUT_HUMAN" : "IN";
+  return {
+    kind,
+    wamid: String(key.id),
+    phone: phoneOf(msg),
+    name: kind === "IN" && msg?.pushName ? String(msg.pushName) : null,
+    body: text.body,
+    media: text.media,
+    eventAt: seconds(msg?.messageTimestamp),
+    status: kind === "IN" ? "received" : "sent",
+    raw: JSON.stringify(msg)
+  };
+}
+
+// src/features/chat/sync.ts
+var BATCH = 500;
+var HISTORY = 200;
+var FRESH_MS = 2 * 6e4;
+var isSettled = (e, now) => !!e.eventAt && now.getTime() - new Date(e.eventAt).getTime() > FRESH_MS;
+var realName = (name) => {
+  const text = typeof name === "string" ? name.trim() : "";
+  return /\p{L}/u.test(text) && !text.includes("@") ? text.slice(0, 120) : null;
+};
+var photo = (url) => typeof url === "string" && url.startsWith("https://") ? url : null;
+var messageRow = (contactId, e) => ({
+  contact_id: contactId,
+  wamid: e.wamid,
+  direction: e.kind === "IN" ? "IN" : "OUT",
+  author: e.kind === "IN" ? "CONTACT" : "PHONE",
+  body: e.body,
+  media: e.media,
+  raw: e.media ? e.raw : null,
+  status: e.status,
+  // Conversa antiga não vira "não lida".
+  seen: 1,
+  sent_at: e.eventAt
+});
+async function upsertAll(table, rows, onConflict, ignoreDuplicates = false) {
+  for (let i = 0; i < rows.length; i += BATCH) {
+    unwrap(await getSupabase().from(table).upsert(rows.slice(i, i + BATCH), { onConflict, ignoreDuplicates }));
+  }
+}
+async function knownContacts() {
+  const known = /* @__PURE__ */ new Map();
+  for (let from = 0; ; from += 1e3) {
+    const page = unwrap(
+      await getSupabase().from("chat_contacts").select("id,phone,wa_number,name,photo_url,chat_jid,last_message,last_message_at").order("id").range(from, from + 999)
+    );
+    for (const c of page) known.set(c.phone, c);
+    if (page.length < 1e3) return known;
+  }
+}
+async function syncWhatsApp(cfg, fetchImpl, now = /* @__PURE__ */ new Date()) {
+  const [waContacts, waChats] = await Promise.all([listWaContacts(cfg, fetchImpl), listWaChats(cfg, fetchImpl)]);
+  const found = /* @__PURE__ */ new Map();
+  for (const chat of waChats) {
+    const jid = chat?.remoteJid;
+    if (isIgnoredChat(jid)) continue;
+    const waNumber = phoneOf(chat.lastMessage?.key ? chat.lastMessage : { key: { remoteJid: jid } });
+    const read = chat.lastMessage ? readMessage(chat.lastMessage) : null;
+    if (!waNumber || !read) continue;
+    const key = contactKey(waNumber);
+    const before = found.get(key);
+    const last = isSettled(read, now) ? read : null;
+    if (before?.last && (!last || before.last.eventAt >= last.eventAt)) continue;
+    found.set(key, { waNumber, jid, name: realName(chat.pushName) ?? realName(read.name), photo: photo(chat.profilePicUrl), last });
+  }
+  const chats = found.size;
+  for (const c of waContacts) {
+    const waNumber = isIgnoredChat(c?.remoteJid) ? null : phoneOf({ key: { remoteJid: c.remoteJid } });
+    if (!waNumber) continue;
+    const key = contactKey(waNumber);
+    const name = realName(c.pushName);
+    const seen = found.get(key);
+    if (seen) {
+      seen.name = name ?? seen.name;
+      seen.photo = photo(c.profilePicUrl) ?? seen.photo;
+    } else if (name && !isHiddenNumber(waNumber)) {
+      found.set(key, { waNumber, jid: c.remoteJid, name, photo: photo(c.profilePicUrl), last: null });
+    }
+  }
+  const known = await knownContacts();
+  const plain = [];
+  const withPreview = [];
+  for (const [phone, f] of found) {
+    const old = known.get(phone);
+    const row = {
+      phone,
+      wa_number: old?.wa_number ?? f.waNumber,
+      name: f.name ?? old?.name ?? null,
+      photo_url: f.photo ?? old?.photo_url ?? null,
+      chat_jid: f.jid
+    };
+    if (f.last && (!old?.last_message || new Date(old.last_message_at) < new Date(f.last.eventAt))) {
+      withPreview.push({
+        ...row,
+        last_message: f.last.body.slice(0, 200),
+        last_direction: f.last.kind === "IN" ? "IN" : "OUT",
+        last_message_at: f.last.eventAt
+      });
+    } else {
+      plain.push(row);
+    }
+  }
+  await upsertAll("chat_contacts", plain, "phone");
+  await upsertAll("chat_contacts", withPreview, "phone");
+  const ids = await knownContacts();
+  const messages = [...found].flatMap(([phone, f]) => f.last && ids.has(phone) ? [messageRow(ids.get(phone).id, f.last)] : []);
+  await upsertAll("chat_messages", messages, "wamid", true);
+  unwrap(
+    await getSupabase().from("settings").upsert({ key: "contacts_synced_at", value: now.toISOString(), updated_at: now.toISOString() }, { onConflict: "key" })
+  );
+  return { contacts: found.size, chats };
+}
+async function wasSynced() {
+  return unwrap(await getSupabase().from("settings").select("value").eq("key", "contacts_synced_at").maybeSingle()) !== null;
+}
+async function loadHistory(contact, cfg, fetchImpl, now = /* @__PURE__ */ new Date()) {
+  const own = isHiddenNumber(contact.wa_number) ? contact.wa_number : `${contact.wa_number}@s.whatsapp.net`;
+  const jids = [.../* @__PURE__ */ new Set([contact.chat_jid ?? own, own])];
+  const lists = await Promise.all(jids.map((jid) => listWaMessages(cfg, jid, HISTORY, fetchImpl)));
+  const events = /* @__PURE__ */ new Map();
+  for (const raw of lists.flat()) {
+    const e = readMessage(raw);
+    if (e && isSettled(e, now)) events.set(e.wamid, e);
+  }
+  await upsertAll("chat_messages", [...events.values()].map((e) => messageRow(contact.id, e)), "wamid", true);
+  return events.size;
 }
 
 // src/server/secrets.ts
@@ -589,11 +784,16 @@ async function handleSendRequest(req, env, deps) {
       case "bot-test": {
         const turns = (Array.isArray(body.turns) ? body.turns : []).filter((t) => (t?.role === "user" || t?.role === "assistant") && typeof t.content === "string" && t.content.trim()).slice(-30).map((t) => ({ role: t.role, content: t.content.slice(0, 2e3) }));
         if (turns[turns.length - 1]?.role !== "user") return refuse("Escreva uma mensagem para testar.");
-        const settings = await loadBotSettings();
-        const instructions = typeof body.instructions === "string" ? body.instructions.slice(0, MAX_INSTRUCTIONS) : settings.instructions;
+        const agent = {
+          name: String(body.agent?.name ?? "").slice(0, 60) || "Assistente virtual",
+          tone: String(body.agent?.tone ?? "").slice(0, 2e3),
+          instructions: String(body.agent?.instructions ?? "").slice(0, MAX_INSTRUCTIONS),
+          model: MODELS.find((m) => m.id === body.agent?.model)?.id ?? MODELS[0].id
+        };
+        const { company } = await loadBotSettings();
         return json({
           ok: true,
-          answer: await writeAnswer(turns, { ...settings, instructions }, null, { claude: deps.claude, now: () => /* @__PURE__ */ new Date() })
+          answer: await writeAnswer(turns, agent, company, null, { claude: deps.claude, now: () => /* @__PURE__ */ new Date() })
         });
       }
     }
@@ -602,11 +802,12 @@ async function handleSendRequest(req, env, deps) {
     }
     switch (body.action) {
       case "status": {
-        const secured = await readSecret("evolution_webhook_secret") !== null;
+        const [secret, synced] = await Promise.all([readSecret("evolution_webhook_secret"), wasSynced()]);
+        const secured = secret !== null;
         try {
-          return json({ ok: true, secured, state: await getConnectionState(cfg, fetchImpl) });
+          return json({ ok: true, secured, synced, state: await getConnectionState(cfg, fetchImpl) });
         } catch (err) {
-          return json({ ok: true, secured, state: null, error: errorMessage(err) });
+          return json({ ok: true, secured, synced, state: null, error: errorMessage(err) });
         }
       }
       case "connect": {
@@ -623,6 +824,13 @@ async function handleSendRequest(req, env, deps) {
       case "repair":
         await renewWebhook(cfg, webhookUrl, fetchImpl);
         return json({ ok: true });
+      case "sync":
+        return json({ ok: true, ...await syncWhatsApp(cfg, fetchImpl) });
+      case "history": {
+        const contact = await findContact(Number(body.contactId) || 0);
+        if (!contact) return refuse("Contato n\xE3o encontrado.", 404);
+        return json({ ok: true, count: await loadHistory(contact, cfg, fetchImpl) });
+      }
       case "logout":
         await logoutInstance(cfg, fetchImpl);
         return json({ ok: true });

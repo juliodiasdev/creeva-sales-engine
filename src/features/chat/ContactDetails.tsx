@@ -3,6 +3,8 @@ import { X } from "lucide-react";
 
 import { Avatar, ConfirmButton, ErrorText, Segmented } from "../../components/ui";
 import { errorMessage } from "../../lib/format";
+import { defaultAgent } from "../bot/agents";
+import type { Agent } from "../bot/agents";
 import type { BotSettings } from "../bot/bot.settings";
 
 import { deleteContact } from "./chat.queries";
@@ -14,12 +16,13 @@ import { formatPhone } from "./phone";
 interface Props {
   contact: Contact;
   settings: BotSettings;
+  agents: Agent[];
   onChanged: () => Promise<void>;
   onClose: () => void;
   onDeleted: () => void;
 }
 
-export function ContactDetails({ contact, settings, onChanged, onClose, onDeleted }: Props) {
+export function ContactDetails({ contact, settings, agents, onChanged, onClose, onDeleted }: Props) {
   const [name, setName] = useState(contact.custom_name ?? "");
   const [notes, setNotes] = useState(contact.notes ?? "");
   const [tag, setTag] = useState("");
@@ -51,7 +54,7 @@ export function ContactDetails({ contact, settings, onChanged, onClose, onDelete
       </button>
 
       <div className="details-top">
-        <Avatar name={title} large />
+        <Avatar name={title} photo={contact.photo_url} large />
         <strong>{title}</strong>
         <span className="selectable">{formatPhone(contact.phone)}</span>
       </div>
@@ -74,7 +77,7 @@ export function ContactDetails({ contact, settings, onChanged, onClose, onDelete
           label="Bot nesta conversa"
           value={contact.bot_mode}
           options={[{ id: "AUTO", label: "Padrão" }, { id: "ON", label: "Sempre" }, { id: "OFF", label: "Nunca" }]}
-          onChange={(bot_mode) => void save(bot_mode === "ON" ? { bot_mode, handoff_reason: null, bot_since: new Date().toISOString() } : { bot_mode })}
+          onChange={(bot_mode) => void save(bot_mode === "ON" ? { bot_mode, handoff_reason: null, bot_since: new Date().toISOString(), flow_state: null } : { bot_mode })}
         />
         <small>
           {contact.bot_mode === "AUTO"
@@ -82,6 +85,14 @@ export function ContactDetails({ contact, settings, onChanged, onClose, onDelete
             : contact.bot_mode === "ON" ? "O bot atende esta pessoa quando estiver ligado." : "Só você responde esta pessoa."}
         </small>
       </div>
+
+      <label className="field">
+        <span>Agente</span>
+        <select value={agents.some((a) => a.id === contact.agent_id) ? contact.agent_id! : ""} onChange={(e) => void save({ agent_id: Number(e.target.value) || null })}>
+          <option value="">Padrão ({defaultAgent(agents, settings).name})</option>
+          {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+      </label>
 
       <div className="field">
         <label htmlFor="nova-etiqueta">Etiquetas</label>
