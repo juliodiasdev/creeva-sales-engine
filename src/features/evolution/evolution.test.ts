@@ -228,8 +228,8 @@ describe("Evolution API: leitura do webhook", () => {
   });
 
   it("ignora eventos de outra instância do mesmo servidor", () => {
-    expect(parseEvolutionPayload(upsert({ conversation: "oi" }), { instance: "outra" })).toEqual([]);
-    expect(parseEvolutionPayload(upsert({ conversation: "oi" }), { instance: "creava" })).toHaveLength(1);
+    expect(parseEvolutionPayload(upsert({ conversation: "oi" }), { instances: ["outra"] })).toEqual([]);
+    expect(parseEvolutionPayload(upsert({ conversation: "oi" }), { instances: ["creava"] })).toHaveLength(1);
   });
 
   it("confirmações de entrega e leitura (messages.update)", () => {

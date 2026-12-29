@@ -102,6 +102,34 @@ function claudeClient(options = {}) {
   };
 }
 
+// src/features/chat/channel.ts
+var CURRENT = "wa_channel";
+var NEXT = "wa_channel_next";
+var PREVIOUS = "wa_channel_previous";
+var SYNCED = "contacts_synced_at";
+var DEFAULT_CHANNEL = "creava";
+async function loadChannels(fallback = DEFAULT_CHANNEL) {
+  const rows = unwrap(
+    await getSupabase().from("settings").select("key,value").in("key", [CURRENT, NEXT, PREVIOUS])
+  );
+  const get = (key) => rows.find((r) => r.key === key)?.value;
+  return { current: get(CURRENT) || fallback || DEFAULT_CHANNEL, next: get(NEXT) || null, previous: get(PREVIOUS) || null };
+}
+var save = async (key, value) => unwrap(
+  await getSupabase().from("settings").upsert({ key, value, updated_at: (/* @__PURE__ */ new Date()).toISOString() }, { onConflict: "key" })
+);
+var clear = async (key) => unwrap(await getSupabase().from("settings").delete().eq("key", key));
+var setNextChannel = (name) => save(NEXT, name);
+var clearNextChannel = () => clear(NEXT);
+async function activateChannel(name, previous) {
+  await clear(SYNCED);
+  await save(PREVIOUS, previous);
+  await save(CURRENT, name);
+  await clear(NEXT);
+}
+var clearPreviousChannel = () => clear(PREVIOUS);
+var newChannelName = (current, now = Date.now()) => `${current.split("-")[0]}-${Math.floor(now / 1e3).toString(36)}`;
+
 // src/features/chat/chat.types.ts
 var MESSAGE_COLUMNS = "id,contact_id,wamid,direction,author,body,media,status,seen,sent_at,created_at";
 
@@ -124,13 +152,13 @@ function parseTypedPhone(text) {
 async function findContact(id) {
   return unwrap(await getSupabase().from("chat_contacts").select("*").eq("id", id).maybeSingle());
 }
-async function ensureContact(waNumber, name = null) {
+async function ensureContact(waNumber, name = null, channel = DEFAULT_CHANNEL) {
   const phone = contactKey(waNumber);
   const db = getSupabase();
   unwrap(
-    await db.from("chat_contacts").upsert({ phone, wa_number: waNumber, name }, { onConflict: "phone", ignoreDuplicates: true })
+    await db.from("chat_contacts").upsert({ channel, phone, wa_number: waNumber, name }, { onConflict: "channel,phone", ignoreDuplicates: true })
   );
-  const contact = unwrap(await db.from("chat_contacts").select("*").eq("phone", phone).single());
+  const contact = unwrap(await db.from("chat_contacts").select("*").eq("channel", channel).eq("phone", phone).single());
   const changes = {
     ...name && contact.name !== name ? { name } : {},
     ...contact.wa_number !== waNumber ? { wa_number: waNumber } : {}
@@ -277,6 +305,13 @@ async function connectInstance(cfg, fetchImpl) {
     pairingCode: typeof data?.pairingCode === "string" ? data.pairingCode : null
   };
 }
+async function getOwnerNumber(cfg, fetchImpl) {
+  const data = must(
+    await evoRequest(cfg, "GET", `/instance/fetchInstances?instanceName=${enc(cfg.instance)}`, void 0, fetchImpl)
+  );
+  const jid = (Array.isArray(data) ? data[0] : data)?.ownerJid;
+  return typeof jid === "string" ? digits(jid.split("@")[0].split(":")[0]) || null : null;
+}
 var WEBHOOK_EVENTS = [
   "MESSAGES_UPSERT",
   "SEND_MESSAGE",
@@ -383,6 +418,9 @@ async function downloadMedia(cfg, message, fetchImpl) {
   );
   if (!data?.base64) throw new EvolutionError("O WhatsApp n\xE3o tem mais este arquivo.");
   return { base64: data.base64, mimetype: data.mimetype ?? "application/octet-stream", fileName: data.fileName ?? null };
+}
+async function deleteInstance(cfg, fetchImpl) {
+  must(await evoRequest(cfg, "DELETE", `/instance/delete/${enc(cfg.instance)}`, void 0, fetchImpl));
 }
 async function logoutInstance(cfg, fetchImpl) {
   must(await evoRequest(cfg, "DELETE", `/instance/logout/${enc(cfg.instance)}`, void 0, fetchImpl));
@@ -523,7 +561,7 @@ async function deliver(contact, text, author, delayMs, send) {
   const message = await insertMessage({ contactId: contact.id, direction: "OUT", author, body: text, status: "sending" });
   let sent;
   try {
-    sent = await send(contact.wa_number, text, delayMs);
+    sent = await send(contact.wa_number, text, delayMs, contact.channel);
   } catch (err) {
     await markFailed(message.id).catch(() => void 0);
     throw err;
@@ -625,11 +663,11 @@ async function upsertAll(table, rows, onConflict, ignoreDuplicates = false) {
     unwrap(await getSupabase().from(table).upsert(rows.slice(i, i + BATCH), { onConflict, ignoreDuplicates }));
   }
 }
-async function knownContacts() {
+async function knownContacts(channel) {
   const known = /* @__PURE__ */ new Map();
   for (let from = 0; ; from += 1e3) {
     const page = unwrap(
-      await getSupabase().from("chat_contacts").select("id,phone,wa_number,name,photo_url,chat_jid,last_message,last_message_at").order("id").range(from, from + 999)
+      await getSupabase().from("chat_contacts").select("id,phone,wa_number,name,photo_url,chat_jid,last_message,last_message_at").eq("channel", channel).order("id").range(from, from + 999)
     );
     for (const c of page) known.set(c.phone, c);
     if (page.length < 1e3) return known;
@@ -664,12 +702,13 @@ async function syncWhatsApp(cfg, fetchImpl, now = /* @__PURE__ */ new Date()) {
       found.set(key, { waNumber, jid: c.remoteJid, name, photo: photo(c.profilePicUrl), last: null });
     }
   }
-  const known = await knownContacts();
+  const known = await knownContacts(cfg.instance);
   const plain = [];
   const withPreview = [];
   for (const [phone, f] of found) {
     const old = known.get(phone);
     const row = {
+      channel: cfg.instance,
       phone,
       wa_number: old?.wa_number ?? f.waNumber,
       name: f.name ?? old?.name ?? null,
@@ -687,18 +726,18 @@ async function syncWhatsApp(cfg, fetchImpl, now = /* @__PURE__ */ new Date()) {
       plain.push(row);
     }
   }
-  await upsertAll("chat_contacts", plain, "phone");
-  await upsertAll("chat_contacts", withPreview, "phone");
-  const ids = await knownContacts();
+  await upsertAll("chat_contacts", plain, "channel,phone");
+  await upsertAll("chat_contacts", withPreview, "channel,phone");
+  const ids = await knownContacts(cfg.instance);
   const messages = [...found].flatMap(([phone, f]) => f.last && ids.has(phone) ? [messageRow(ids.get(phone).id, f.last)] : []);
   await upsertAll("chat_messages", messages, "wamid", true);
   unwrap(
-    await getSupabase().from("settings").upsert({ key: "contacts_synced_at", value: now.toISOString(), updated_at: now.toISOString() }, { onConflict: "key" })
+    await getSupabase().from("settings").upsert({ key: SYNCED, value: now.toISOString(), updated_at: now.toISOString() }, { onConflict: "key" })
   );
   return { contacts: found.size, chats };
 }
 async function wasSynced() {
-  return unwrap(await getSupabase().from("settings").select("value").eq("key", "contacts_synced_at").maybeSingle()) !== null;
+  return unwrap(await getSupabase().from("settings").select("value").eq("key", SYNCED).maybeSingle()) !== null;
 }
 async function loadHistory(contact, cfg, fetchImpl, now = /* @__PURE__ */ new Date()) {
   const own = isHiddenNumber(contact.wa_number) ? contact.wa_number : `${contact.wa_number}@s.whatsapp.net`;
@@ -752,6 +791,15 @@ async function renewWebhook(cfg, url, fetchImpl) {
   await setWebhook(cfg, { url, secret }, fetchImpl);
   await writeSecret("evolution_webhook_secret", secret);
 }
+async function readQr(cfg, renew, fetchImpl) {
+  if (renew && await getConnectionState(cfg, fetchImpl) !== "connecting") return { qr: null, pairingCode: null };
+  return connectInstance(cfg, fetchImpl);
+}
+async function finishSwitch(cfg, next, previous, fetchImpl) {
+  await activateChannel(next, cfg.instance);
+  if (previous && previous !== next) await logoutInstance({ ...cfg, instance: previous }, fetchImpl).catch(() => void 0);
+  return { ...cfg, instance: next };
+}
 async function handleSendRequest(req, env, deps) {
   const { fetchImpl } = deps;
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -765,7 +813,7 @@ async function handleSendRequest(req, env, deps) {
   } catch {
     return refuse("Pedido inv\xE1lido.");
   }
-  const cfg = { baseUrl: env.apiUrl, apiKey: env.apiKey, instance: env.instance };
+  let cfg = { baseUrl: env.apiUrl, apiKey: env.apiKey, instance: env.instance };
   const webhookUrl = `${env.supabaseUrl}/functions/v1/evolution-webhook`;
   try {
     switch (body.action) {
@@ -800,14 +848,25 @@ async function handleSendRequest(req, env, deps) {
     if (!env.apiUrl || !env.apiKey || !env.instance) {
       return refuse("O servidor do WhatsApp ainda n\xE3o foi configurado (segredos da fun\xE7\xE3o).", 503);
     }
+    const { current, next, previous } = await loadChannels(env.instance);
+    cfg = { ...cfg, instance: current };
     switch (body.action) {
       case "status": {
+        let pending = next !== null;
+        let before = previous;
+        if (next && await getConnectionState({ ...cfg, instance: next }, fetchImpl).catch(() => null) === "open") {
+          cfg = await finishSwitch(cfg, next, previous, fetchImpl);
+          pending = false;
+          before = current;
+        }
         const [secret, synced] = await Promise.all([readSecret("evolution_webhook_secret"), wasSynced()]);
         const secured = secret !== null;
         try {
-          return json({ ok: true, secured, synced, state: await getConnectionState(cfg, fetchImpl) });
+          const state = await getConnectionState(cfg, fetchImpl);
+          const number = state === "open" ? await getOwnerNumber(cfg, fetchImpl).catch(() => null) : null;
+          return json({ ok: true, secured, synced, pending, previous: before !== null, channel: cfg.instance, number, state });
         } catch (err) {
-          return json({ ok: true, secured, synced, state: null, error: errorMessage(err) });
+          return json({ ok: true, secured, synced, pending, previous: before !== null, channel: cfg.instance, number: null, state: null, error: errorMessage(err) });
         }
       }
       case "connect": {
@@ -819,7 +878,51 @@ async function handleSendRequest(req, env, deps) {
           }
           await renewWebhook(cfg, webhookUrl, fetchImpl);
         }
-        return json({ ok: true, ...await connectInstance(cfg, fetchImpl) });
+        return json({ ok: true, ...await readQr(cfg, body.renew === true, fetchImpl) });
+      }
+      // Outro número: conexão nova ao lado da atual, que continua valendo até a nova entrar (veja "status").
+      case "switch": {
+        const target = { ...cfg, instance: next ?? newChannelName(current) };
+        if (await getConnectionState(target, fetchImpl).catch(() => null) === null) {
+          let secret = await readSecret("evolution_webhook_secret");
+          if (secret === null) {
+            await renewWebhook(cfg, webhookUrl, fetchImpl);
+            secret = await readSecret("evolution_webhook_secret");
+          }
+          try {
+            await createInstance(target, void 0, fetchImpl);
+          } catch (err) {
+            if (!/já existe/i.test(errorMessage(err))) throw err;
+          }
+          await setWebhook(target, { url: webhookUrl, secret }, fetchImpl);
+        }
+        if (!next) await setNextChannel(target.instance);
+        return json({ ok: true, ...await readQr(target, body.renew === true, fetchImpl) });
+      }
+      case "switch-cancel": {
+        if (!next) return json({ ok: true });
+        const target = { ...cfg, instance: next };
+        if (await getConnectionState(target, fetchImpl).catch(() => null) === "open") {
+          await finishSwitch(cfg, next, previous, fetchImpl);
+          return json({ ok: true });
+        }
+        await clearNextChannel();
+        await deleteInstance(target, fetchImpl).catch(() => void 0);
+        return json({ ok: true });
+      }
+      case "switch-back":
+        if (!previous) return refuse("N\xE3o h\xE1 n\xFAmero anterior para voltar.", 409);
+        if (await getConnectionState({ ...cfg, instance: previous }, fetchImpl) !== "open") {
+          return refuse("O n\xFAmero anterior n\xE3o est\xE1 mais conectado. Use Conectar outro e leia o QR Code com ele.", 409);
+        }
+        await activateChannel(previous, current);
+        return json({ ok: true });
+      case "previous-logout": {
+        if (!previous) return json({ ok: true });
+        const old = { ...cfg, instance: previous };
+        if (await getConnectionState(old, fetchImpl) !== "close") await logoutInstance(old, fetchImpl);
+        await clearPreviousChannel();
+        return json({ ok: true });
       }
       case "repair":
         await renewWebhook(cfg, webhookUrl, fetchImpl);
@@ -839,12 +942,13 @@ async function handleSendRequest(req, env, deps) {
         if (!phone) return refuse("N\xFAmero inv\xE1lido. Use DDD e n\xFAmero, por exemplo (65) 99999-1234.");
         const [check] = await checkNumbers(cfg, [phone], fetchImpl);
         if (!check?.exists) return refuse("Este n\xFAmero n\xE3o tem WhatsApp.");
-        return json({ ok: true, contactId: (await ensureContact(check.number || phone)).id });
+        return json({ ok: true, contactId: (await ensureContact(check.number || phone, null, cfg.instance)).id });
       }
       case "send": {
         const text = String(body.text ?? "").trim();
         const contact = await findContact(Number(body.contactId) || 0);
         if (!contact) return refuse("Contato n\xE3o encontrado. Atualize o Creava para a vers\xE3o nova.", 404);
+        if (contact.channel !== cfg.instance) return refuse("Esta conversa \xE9 do outro n\xFAmero. Atualize a lista.", 409);
         if (!text || text.length > 4e3) return refuse("A mensagem deve ter de 1 a 4000 caracteres.");
         if (contact.opted_out === 1) return refuse("Esta pessoa pediu para n\xE3o receber mensagens.", 403);
         await takeOver(contact, "Voc\xEA assumiu a conversa.");

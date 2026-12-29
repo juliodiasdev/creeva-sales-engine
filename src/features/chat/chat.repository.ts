@@ -1,5 +1,6 @@
 import { getSupabase, unwrap } from "../../lib/store";
 
+import { DEFAULT_CHANNEL } from "./channel";
 import { MESSAGE_COLUMNS } from "./chat.types";
 import type { Contact, Media, Message, MessageStatus } from "./chat.types";
 import { contactKey } from "./phone";
@@ -11,17 +12,17 @@ export async function findContact(id: number): Promise<Contact | null> {
 }
 
 /** Acha ou cria o contato pelo número do WhatsApp; atualiza o nome do perfil quando muda. */
-export async function ensureContact(waNumber: string, name: string | null = null): Promise<Contact> {
+export async function ensureContact(waNumber: string, name: string | null = null, channel = DEFAULT_CHANNEL): Promise<Contact> {
   const phone = contactKey(waNumber);
   const db = getSupabase();
 
   unwrap(
     await db
       .from("chat_contacts")
-      .upsert({ phone, wa_number: waNumber, name }, { onConflict: "phone", ignoreDuplicates: true }),
+      .upsert({ channel, phone, wa_number: waNumber, name }, { onConflict: "channel,phone", ignoreDuplicates: true }),
   );
 
-  const contact = unwrap(await db.from("chat_contacts").select("*").eq("phone", phone).single()) as Contact;
+  const contact = unwrap(await db.from("chat_contacts").select("*").eq("channel", channel).eq("phone", phone).single()) as Contact;
 
   const changes = {
     ...(name && contact.name !== name ? { name } : {}),

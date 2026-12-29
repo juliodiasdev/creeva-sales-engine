@@ -1,6 +1,7 @@
 import { handleInbound, handlePhoneMessage } from "../features/bot/bot.service";
 import type { BotDeps } from "../features/bot/bot.service";
 import { applyStatus, ensureContact, insertMessage } from "../features/chat/chat.repository";
+import { loadChannels } from "../features/chat/channel";
 import type { Contact, Message } from "../features/chat/chat.types";
 import { parseEvolutionPayload } from "../features/evolution/evolution.webhook";
 import type { EvoEvent } from "../features/evolution/evolution.webhook";
@@ -15,7 +16,7 @@ import { readSecret } from "./secrets";
 export interface WebhookEnv {
   /** Segredo inicial (segredos da função). Deixa de valer quando o app gera um novo. */
   secret: string;
-  /** Instância esperada (vazio = qualquer uma). */
+  /** Conexão usada enquanto nenhuma troca de número foi feita. */
   instance: string;
 }
 
@@ -84,7 +85,19 @@ export async function handleWebhookRequest(
     return text("bad json", 400);
   }
 
-  const events = parseEvolutionPayload(payload, { instance: env.instance || undefined });
+  let channel: string;
+  let events: EvoEvent[];
+
+  try {
+    const { current, next } = await loadChannels(env.instance);
+
+    // O número novo já recebe enquanto o app confirma a troca; o anterior deixa de contar depois dela.
+    events = parseEvolutionPayload(payload, { instances: next ? [current, next] : [current] });
+    channel = String((payload as { instance?: string } | null)?.instance ?? current);
+  } catch {
+    return text("storage error", 500);
+  }
+
   const inbound: [Contact, Message][] = [];
   const phone: [Contact, EvoEvent][] = [];
 
@@ -92,7 +105,7 @@ export async function handleWebhookRequest(
     for (const e of events) {
       if ((e.kind !== "IN" && e.kind !== "OUT_HUMAN") || !e.phone || !e.body) continue;
 
-      const contact = await ensureContact(e.phone, e.name);
+      const contact = await ensureContact(e.phone, e.name, channel);
 
       if (e.kind === "OUT_HUMAN") {
         phone.push([contact, e]);

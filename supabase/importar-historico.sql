@@ -31,7 +31,7 @@ with e as (
   from e
   order by chave, coalesce(event_at, created_at) desc, id desc
   -- Quem já escreveu no chat novo mantém a última mensagem, mas também recebe o histórico.
-  on conflict (phone) do update set phone = excluded.phone
+  on conflict (channel, phone) do update set phone = excluded.phone
   returning id, phone
 )
 insert into chat_messages (contact_id, wamid, direction, author, body, media, raw, status, seen, sent_at, created_at)

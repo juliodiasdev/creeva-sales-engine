@@ -21,7 +21,8 @@ CREATE TABLE chat_flows (
 );
 CREATE TABLE chat_contacts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  phone TEXT NOT NULL UNIQUE,
+  channel TEXT NOT NULL DEFAULT 'creava',
+  phone TEXT NOT NULL,
   wa_number TEXT NOT NULL,
   name TEXT,
   custom_name TEXT,
@@ -38,7 +39,8 @@ CREATE TABLE chat_contacts (
   photo_url TEXT,
   chat_jid TEXT,
   agent_id INTEGER REFERENCES chat_agents(id) ON DELETE SET NULL,
-  flow_state TEXT
+  flow_state TEXT,
+  UNIQUE (channel, phone)
 );
 CREATE TABLE chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

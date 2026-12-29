@@ -4,6 +4,8 @@ export type MessageStatus = "received" | "sending" | "sent" | "delivered" | "rea
 
 export interface Contact {
   id: number;
+  /** Conexão (número seu) por onde esta pessoa fala. */
+  channel: string;
   phone: string;
   wa_number: string;
   name: string | null;

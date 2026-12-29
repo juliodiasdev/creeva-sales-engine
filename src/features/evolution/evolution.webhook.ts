@@ -154,12 +154,12 @@ function messagesOf(data: any): any[] {
 /** Eventos úteis do payload (vazio quando é algo que o bot não usa). */
 export function parseEvolutionPayload(
   payload: any,
-  options: { instance?: string } = {},
+  options: { instances?: string[] } = {},
 ): EvoEvent[] {
   if (!payload || typeof payload !== "object") return [];
 
   // Outra instância no mesmo servidor: não é nossa.
-  if (options.instance && payload.instance && String(payload.instance) !== options.instance) return [];
+  if (options.instances && payload.instance && !options.instances.includes(String(payload.instance))) return [];
 
   const name = eventName(payload);
   const events: EvoEvent[] = [];

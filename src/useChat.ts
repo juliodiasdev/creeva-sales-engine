@@ -52,7 +52,8 @@ export function useChat(): ChatState {
       if (turn !== latest.current) return;
 
       setContacts(c);
-      setUnseen(u);
+      // Só o que é de quem está na lista (conversas de um número anterior não contam).
+      setUnseen(new Map([...u].filter(([id]) => c.some((x) => x.id === id))));
       setSettings(s);
       setAgents(a);
       setError("");
@@ -89,10 +90,11 @@ export function useChat(): ChatState {
         setServer({ ...status, secured: true });
       }
 
-      // Primeira vez conectado: traz a agenda sozinho. Depois, só pelo botão em Contatos.
+      // Primeira vez com este número: traz a agenda sozinho. Depois, só pelo botão em Contatos.
       if (status.state === "open" && !status.synced && !synced.current) {
         synced.current = true;
         await sync().catch(() => undefined);
+        synced.current = false;
       }
     } catch (err) {
       setServer((s) => ({ state: null, secured: s?.secured ?? true, synced: s?.synced ?? true, error: errorMessage(err, "Sem resposta do servidor.") }));
