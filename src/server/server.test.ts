@@ -1,60 +1,68 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createMigratedTestDb } from "../test/testDb";
+import { createTestDb } from "../test/testDb";
 
 vi.mock("../lib/supabase", async () => {
   const { testClient } = await import("../test/testDb");
+
   return { getSupabase: () => testClient() };
 });
-vi.mock("../lib/http", () => ({ httpFetch: vi.fn() }));
 
-import { getSupabase } from "../lib/supabase";
-import { importCompany } from "../features/companies/company.service";
-import { createProspect } from "../features/prospects/prospect.service";
-import { ensureServicesSeed } from "../features/services/services.service";
-import { setSetting } from "../features/settings/settings.service";
-import { loadThread } from "../features/agent/conversation.service";
-import { suppressPhone } from "../features/compliance/suppression.service";
+import { AUDIO_NOTE, OPT_OUT_CONFIRMATION, toTurns, withinHours } from "../features/bot/bot.service";
 import type { BotDeps } from "../features/bot/bot.service";
+import { loadBotSettings, saveBotSettings } from "../features/bot/bot.settings";
+import { isOptOut } from "../features/bot/optout";
+import { claudeClient } from "../features/ai/anthropic.client";
+import { ensureContact, insertMessage, lastMessages, updateContact } from "../features/chat/chat.repository";
 
 import { handleSendRequest } from "./evolutionSend.handler";
-import type { SendEnv } from "./evolutionSend.handler";
 import { handleWebhookRequest, safeEqual } from "./evolutionWebhook.handler";
+import { readSecret, writeSecret } from "./secrets";
 
 const PHONE = "5565992250342";
+const now = () => new Date();
 
-const upsert = (id: string, message: Record<string, unknown>, key: Record<string, unknown> = {}, event = "messages.upsert", instance = "creava") => ({
-  event,
-  instance,
-  data: { key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: false, id, ...key }, pushName: "Maria", message, messageTimestamp: Date.parse("2026-10-13T14:59:00Z") / 1000 },
+const event = (id: string, message: object, key: object = {}, extra: object = {}) => ({
+  event: "messages.upsert",
+  instance: "creava",
+  data: {
+    key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: false, id, ...key },
+    pushName: "Maria",
+    message,
+    messageTimestamp: Math.floor(Date.now() / 1000),
+    ...extra,
+  },
 });
 
-describe("webhook da Evolution", () => {
-  const sendBot = vi.fn();
-  const chat = vi.fn();
-  let companyId: number;
+let db: DatabaseSync;
+const send = vi.fn();
+const claude = vi.fn();
+const answer = (message: string, handoff = false, handoff_reason = "") => ({ message, handoff, handoff_reason });
+const contact = () => db.prepare("SELECT * FROM chat_contacts ORDER BY id LIMIT 1").get() as any;
+const messages = () => db.prepare("SELECT * FROM chat_messages ORDER BY id").all() as any[];
+
+beforeEach(async () => {
+  db = createTestDb();
+  send.mockReset().mockImplementation(async () => ({ id: `out-${send.mock.calls.length}` }));
+  claude.mockReset().mockResolvedValue(answer("Olá! Como posso ajudar?"));
+});
+
+describe("webhook", () => {
   let pending: Promise<unknown>[];
+  let sleep: BotDeps["sleep"];
 
-  const runtime = () => ({
-    deps: { chat: chat as never, send: (...a: unknown[]) => sendBot(...a), sleep: async () => undefined, now: () => new Date("2026-10-13T15:00:00Z"), debounceMs: 0 } as BotDeps,
-    background: (p: Promise<unknown>) => void pending.push(p),
-  });
-
-  const post = async (payload: unknown, opts: { secret?: string | null; query?: string; method?: string; raw?: string } = {}) => {
-    const headers: Record<string, string> = {};
-
-    if (opts.secret !== null && opts.query === undefined) headers["x-webhook-secret"] = opts.secret ?? "segredo";
-
+  const post = async (payload: unknown, opts: { secret?: string; query?: string; raw?: string } = {}) => {
     const res = await handleWebhookRequest(
       new Request(`https://x.supabase.co/functions/v1/evolution-webhook${opts.query ?? ""}`, {
-        method: opts.method ?? "POST",
-        headers,
-        body: opts.method === "GET" ? undefined : (opts.raw ?? JSON.stringify(payload)),
+        method: "POST",
+        headers: opts.query ? {} : { "x-webhook-secret": opts.secret ?? "segredo" },
+        body: opts.raw ?? JSON.stringify(payload),
       }),
       { secret: "segredo", instance: "creava" },
-      runtime(),
+      { deps: { claude, send, sleep: (ms) => sleep(ms), now, debounceMs: 1 }, background: (p) => void pending.push(p) },
     );
 
     await Promise.all(pending);
@@ -62,237 +70,387 @@ describe("webhook da Evolution", () => {
     return res;
   };
 
-  const events = async () => (await getSupabase().from("whatsapp_events").select("*").order("id")).data as any[];
+  const say = (id: string, text: string, key: object = {}) => post(event(id, { conversation: text }, key));
 
   beforeEach(async () => {
-    await createMigratedTestDb();
-    await ensureServicesSeed();
     pending = [];
-    sendBot.mockReset().mockResolvedValue({ id: "out-1" });
-    chat.mockReset().mockResolvedValue({ json: { message: "Olá! Como posso ajudar?", intent: "CONTINUE", handoff_reason: null, evidence_used: [] }, model: "m" });
-    companyId = (await importCompany({ name: "Clínica Sorriso", city: "Cuiabá", phone: "(65) 99225-0342" }, "MANUAL")).id;
-    await createProspect(companyId);
-    await setSetting("bot_auto_reply", "1");
-    await setSetting("whatsapp_provider", "EVOLUTION");
+    sleep = async () => undefined;
+    await saveBotSettings({ enabled: true, audience: "ALL", disclosure: false });
   });
 
-  it("só aceita quem tem o segredo (cabeçalho ou ?secret=) e só POST", async () => {
+  it("só aceita quem tem o segredo; o gerado pelo servidor substitui o inicial", async () => {
     expect((await post({}, { secret: "errado" })).status).toBe(401);
-    expect((await post({}, { secret: null })).status).toBe(401);
-    expect((await post({}, { method: "GET" })).status).toBe(405);
-    expect((await post(upsert("A", { conversation: "oi" }), { query: "?secret=segredo" })).status).toBe(200);
-    expect((await post(upsert("B", { conversation: "oi" }), { query: "?secret=errado" })).status).toBe(401);
-    expect(safeEqual("abc", "abc")).toBe(true);
+    expect((await post({}, { query: "?secret=segredo" })).status).toBe(200);
+    expect((await post({}, { raw: "{" })).status).toBe(400);
+
+    await writeSecret("evolution_webhook_secret", "novo");
+    expect((await post({})).status).toBe(401);
+    expect((await post({}, { secret: "novo" })).status).toBe(200);
     expect(safeEqual("abc", "abd")).toBe(false);
   });
 
-  it("mensagem recebida: grava o evento, o bot responde e o histórico fica completo", async () => {
-    const res = await post(upsert("IN1", { conversation: "Oi! Como funciona?" }));
+  it("qualquer pessoa que escreve vira contato, e o bot responde", async () => {
+    await say("A", "Oi, tudo bem?");
 
-    expect(res.status).toBe(200);
-    expect(sendBot).toHaveBeenCalledTimes(1);
-    expect(sendBot.mock.calls[0][0]).toBe(PHONE);
-
-    const thread = await loadThread(companyId);
-    expect(thread.messages.map((m) => [m.direction, m.author])).toEqual([["IN", "LEAD"], ["OUT", "BOT"]]);
-
-    const rows = await events();
-    expect(rows.find((r) => r.wamid === "IN1")).toMatchObject({ direction: "IN", status: "received", processed: 1, phone: PHONE, name: "Maria" });
-    expect(rows.find((r) => r.wamid === "out-1")).toMatchObject({ direction: "OUT", status: "sent" });
+    expect(contact()).toMatchObject({ phone: PHONE, name: "Maria", last_message: "Olá! Como posso ajudar?", last_direction: "OUT" });
+    expect(messages().map((m) => [m.author, m.status, m.wamid, m.seen])).toEqual([
+      ["CONTACT", "received", "A", 0],
+      ["BOT", "sent", "out-1", 1],
+    ]);
+    expect(send).toHaveBeenCalledWith(PHONE, "Olá! Como posso ajudar?", expect.any(Number));
   });
 
-  it("a mesma entrega repetida pela Evolution não aciona o bot de novo", async () => {
-    await post(upsert("IN2", { conversation: "Oi" }));
-    await post(upsert("IN2", { conversation: "Oi" }));
+  it("entrega repetida não duplica nem responde de novo; com e sem o 9 é a mesma pessoa", async () => {
+    await say("A", "Oi");
+    await say("A", "Oi");
+    expect(claude).toHaveBeenCalledTimes(1);
 
-    expect(sendBot).toHaveBeenCalledTimes(1);
-    expect((await events()).filter((r) => r.wamid === "IN2")).toHaveLength(1);
+    await say("B", "Outra", { remoteJid: "556592250342@s.whatsapp.net" });
+    expect(db.prepare("SELECT count(*) n FROM chat_contacts").get()).toEqual({ n: 1 });
+    // Envia para o número do jeito que o WhatsApp usa.
+    expect(send.mock.calls[1][0]).toBe("556592250342");
   });
 
-  it("bot desligado: só guarda; você responde no app", async () => {
-    await setSetting("bot_auto_reply", "0");
+  it("bot desligado, contato não liberado ou em Nunca: guarda e fica quieto", async () => {
+    await saveBotSettings({ enabled: false });
+    await say("A", "Oi");
+    await saveBotSettings({ enabled: true, audience: "SELECTED" });
+    await say("B", "Oi?");
+    await saveBotSettings({ audience: "ALL" });
+    await updateContact(contact().id, { bot_mode: "OFF" });
+    await say("C", "Alguém?");
 
-    await post(upsert("IN3", { conversation: "Oi" }));
+    expect(messages()).toHaveLength(3);
+    expect(send).not.toHaveBeenCalled();
 
-    expect(sendBot).not.toHaveBeenCalled();
-    expect((await loadThread(companyId)).messages.map((m) => m.author)).toEqual(["LEAD"]);
+    await saveBotSettings({ audience: "SELECTED" });
+    await updateContact(contact().id, { bot_mode: "ON" });
+    await say("D", "Oi!");
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it("mensagem que você escreveu pelo celular silencia o bot; a do próprio envio do bot não", async () => {
-    await post(upsert("H1", { conversation: "Oi, aqui é o Júlio" }, { fromMe: true }));
-    expect((await loadThread(companyId)).conversation?.handoff_reason).toMatch(/respondeu pelo celular/);
-    expect((await events()).find((r) => r.wamid === "H1")).toMatchObject({ direction: "OUT", status: "human" });
+  it("mensagens seguidas geram uma resposta só, com tudo junto", async () => {
+    let release = () => undefined as void;
 
-    // evento de envio (send.message) é o app/bot: nunca vira "você assumiu"
-    await post(upsert("S1", { conversation: "Texto do app" }, { fromMe: true }, "send.message"));
-    expect((await events()).find((r) => r.wamid === "S1")).toMatchObject({ direction: "OUT", status: "sent" });
-    expect((await loadThread(companyId)).messages.filter((m) => m.author === "HUMAN")).toHaveLength(1);
+    sleep = () => new Promise<void>((r) => { release = r as () => void; });
+
+    const first = say("A", "Oi");
+    await new Promise((r) => setTimeout(r, 20));
+
+    const releaseFirst = release;
+    sleep = async () => undefined;
+    pending = [];
+    await say("B", "Quanto custa?");
+    releaseFirst();
+    await first;
+
+    expect(claude).toHaveBeenCalledTimes(1);
+    expect(claude.mock.calls[0][0].turns).toEqual([{ role: "user", content: "Oi\nQuanto custa?" }]);
   });
 
-  it("entrega, leitura e falha de entrega são guardadas; só a falha fica pendente para você ver", async () => {
-    await post({ event: "messages.update", instance: "creava", data: [
-      { keyId: "M1", remoteJid: `${PHONE}@s.whatsapp.net`, status: "READ" },
-      { keyId: "M2", remoteJid: `${PHONE}@s.whatsapp.net`, status: "ERROR" },
-    ] });
+  it("passa para você quando o Claude pede, falha ou responde fora do formato; e silencia depois", async () => {
+    claude.mockResolvedValueOnce(answer("Vou chamar alguém da equipe.", true, "Quer negociar o preço."));
+    await say("A", "Faz por menos?");
+    expect(contact().handoff_reason).toBe("Quer negociar o preço.");
+    expect(send).toHaveBeenCalledTimes(1);
 
-    const rows = (await events()).filter((r) => r.direction === "STATUS");
+    await say("B", "Oi?");
+    expect(claude).toHaveBeenCalledTimes(1);
 
-    expect(rows.map((r) => [r.wamid, r.status, r.processed])).toEqual([["M1", "read", 1], ["M2", "failed", 0]]);
+    await updateContact(contact().id, { handoff_reason: null });
+    claude.mockRejectedValueOnce(new Error("sem crédito"));
+    await say("C", "Oi");
+    expect(contact().handoff_reason).toMatch(/sem crédito/);
+
+    await updateContact(contact().id, { handoff_reason: null });
+    claude.mockResolvedValueOnce({ texto: "x" });
+    await say("D", "Oi");
+    expect(contact().handoff_reason).toMatch(/fora do formato/);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it("ignora grupos, outras instâncias, eventos desconhecidos; recusa JSON ruim e corpo gigante", async () => {
-    await post(upsert("G1", { conversation: "oi" }, { remoteJid: "120363@g.us" }));
-    await post(upsert("O1", { conversation: "oi" }, {}, "messages.upsert", "outra-instancia"));
-    await post({ event: "connection.update", data: { state: "open" } });
+  it("se você assume enquanto o Claude escreve, a resposta dele não sai", async () => {
+    claude.mockImplementationOnce(async () => {
+      await updateContact(contact().id, { handoff_reason: "Você assumiu a conversa." });
 
-    expect(await events()).toEqual([]);
-    expect((await post(null, { raw: "{ruim" })).status).toBe(400);
-    expect((await post(null, { raw: JSON.stringify({ x: "a".repeat(2_100_000) }) })).status).toBe(413);
+      return answer("Resposta do bot");
+    });
+    await say("A", "Oi");
+
+    expect(send).not.toHaveBeenCalled();
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("falha no envio: marca como não enviada e passa para você", async () => {
+    send.mockRejectedValueOnce(new Error("fora do ar"));
+    await say("A", "Oi");
+
+    expect(messages()[1].status).toBe("failed");
+    expect(contact().handoff_reason).toMatch(/fora do ar/);
+  });
+
+  it("pedido de parar: confirma uma vez, bloqueia e vale mesmo com o bot desligado", async () => {
+    await say("A", "Pare, por favor");
+    expect(contact().opted_out).toBe(1);
+    expect(send.mock.calls.map((c) => c[1])).toEqual([OPT_OUT_CONFIRMATION]);
+
+    await say("B", "Pare");
+    expect(send).toHaveBeenCalledTimes(1);
+
+    await saveBotSettings({ enabled: false });
+    await updateContact(contact().id, { opted_out: 0 });
+    await say("C", "não me mande mais mensagens");
+    expect(contact().opted_out).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("áudio recebe um aviso; o segundo e as outras mídias passam para você", async () => {
+    await post(event("A", { audioMessage: {} }));
+    expect(send.mock.calls[0][1]).toBe(AUDIO_NOTE);
+    expect(messages()[0]).toMatchObject({ body: "Áudio", media: "audio" });
+    expect(JSON.parse(messages()[0].raw).key.id).toBe("A");
+
+    await post(event("B", { audioMessage: {} }));
+    expect(contact().handoff_reason).toMatch(/arquivo/);
+    expect(claude).not.toHaveBeenCalled();
+  });
+
+  it("limites: respostas seguidas (zera quando você devolve), por dia, horário e mensagem atrasada", async () => {
+    await saveBotSettings({ maxReplies: 1 });
+    await say("A", "1");
+    await say("B", "2");
+    expect(contact().handoff_reason).toMatch(/já respondeu 1/);
+
+    await updateContact(contact().id, { handoff_reason: null, bot_since: new Date(Date.now() + 5).toISOString() });
+    await say("C", "3");
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await saveBotSettings({ maxReplies: 30, dailyLimit: 2 });
+    await say("D", "4");
+    expect(contact().handoff_reason).toMatch(/por dia/);
+
+    await updateContact(contact().id, { handoff_reason: null });
+    await saveBotSettings({ dailyLimit: 100 });
+
+    const old = event("E", { conversation: "5" }, {}, { messageTimestamp: Math.floor(Date.now() / 1000) - 8 * 3600 });
+    await updateContact(contact().id, { bot_since: null });
+    db.exec("DELETE FROM chat_messages");
+    await post(old);
+    expect(contact().handoff_reason).toMatch(/atraso/);
+    expect(withinHours(9, 8, 18)).toBe(true);
+    expect(withinHours(18, 8, 18)).toBe(false);
+    expect(withinHours(2, 18, 8)).toBe(true);
+    expect(withinHours(23, 0, 24)).toBe(true);
+  });
+
+  it("primeira resposta se apresenta, as outras não", async () => {
+    await saveBotSettings({ disclosure: true, botName: "Lia", company: "Loja" });
+    await say("A", "Oi");
+    await say("B", "Tem site?");
+
+    expect(send.mock.calls[0][1]).toBe("Olá! Como posso ajudar?\n\n_Lia, assistente virtual da Loja_");
+    expect(send.mock.calls[1][1]).toBe("Olá! Como posso ajudar?");
+  });
+
+  it("você responde pelo celular: entra no histórico e o bot silencia; o eco do bot não conta", async () => {
+    await say("A", "Oi");
+    await say("out-1", "Olá! Como posso ajudar?", { fromMe: true });
+    expect(messages()).toHaveLength(2);
+    expect(contact().handoff_reason).toBeNull();
+
+    await say("P1", "Aqui é o César", { fromMe: true });
+    expect(messages()[2]).toMatchObject({ author: "PHONE", wamid: "P1", direction: "OUT" });
+    expect(contact()).toMatchObject({ handoff_reason: "Você respondeu pelo celular.", name: "Maria" });
+  });
+
+  it("eco que chega antes de o envio ser anotado também é reconhecido", async () => {
+    const c = await ensureContact(PHONE);
+
+    await insertMessage({ contactId: c.id, direction: "OUT", author: "HUMAN", body: "Já vou", status: "sending" });
+    await say("X9", "Já vou", { fromMe: true });
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("entregue e lida só avançam", async () => {
+    const status = (s: string) => post({ event: "messages.update", instance: "creava", data: { keyId: "out-1", remoteJid: `${PHONE}@s.whatsapp.net`, status: s } });
+
+    await say("A", "Oi");
+    await status("READ");
+    await status("DELIVERY_ACK");
+    expect(messages()[1].status).toBe("read");
+  });
+
+  it("mensagem antiga que chega depois não troca a prévia da lista", async () => {
+    const c = await ensureContact(PHONE);
+
+    await insertMessage({ contactId: c.id, wamid: "n", direction: "IN", author: "CONTACT", body: "nova", status: "received", sentAt: "2026-12-28T10:00:00.000Z" });
+    await insertMessage({ contactId: c.id, wamid: "v", direction: "IN", author: "CONTACT", body: "velha", status: "received", sentAt: "2026-12-28T09:00:00.000Z" });
+    expect(contact().last_message).toBe("nova");
+    expect((await lastMessages(c.id, 10)).map((m) => m.body)).toEqual(["velha", "nova"]);
   });
 });
 
-describe("envio pela Evolution (função com login)", () => {
-  const env: SendEnv = {
-    apiUrl: "https://evo.example.com",
-    apiKey: "EVO-KEY",
-    instance: "creava",
-    webhookSecret: "segredo",
-    supabaseUrl: "https://x.supabase.co",
-    anonKey: "anon",
-    serviceKey: "service",
+describe("evolution-send", () => {
+  const evo = vi.fn();
+  const env = { apiUrl: "https://evo", apiKey: "KEY", instance: "creava", supabaseUrl: "https://x.supabase.co", anonKey: "anon" };
+  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/auth/v1/user")) {
+      const ok = (init?.headers as Record<string, string>).Authorization === "Bearer ok";
+
+      return reply(ok ? { id: "u", role: "authenticated" } : {}, ok ? 200 : 401);
+    }
+
+    return evo(url, init);
+  }) as typeof fetch;
+
+  const call = async (body: object, auth = "Bearer ok") => {
+    const res = await handleSendRequest(
+      new Request("https://x/f", { method: "POST", headers: { authorization: auth }, body: JSON.stringify(body) }),
+      env,
+      { fetchImpl, claude },
+    );
+
+    return { status: res.status, body: (await res.json()) as any };
   };
 
-  const reply = (status: number, body: unknown) => ({ ok: status >= 200 && status < 300, status, json: async () => body }) as Response;
+  beforeEach(() => void evo.mockReset().mockImplementation(async () => reply({ key: { id: "W1" } })));
 
-  /** Roteia as chamadas: Supabase (login, suppressions, eventos) e Evolution. */
-  const server = (opts: { loggedIn?: boolean; suppressed?: boolean; evolution?: (url: string, init: RequestInit) => Response } = {}) =>
-    vi.fn(async (url: string, init: RequestInit = {}) => {
-      if (url.endsWith("/auth/v1/user")) {
-        return opts.loggedIn === false ? reply(401, {}) : reply(200, { id: "u1", role: "authenticated" });
-      }
-
-      if (url.includes("/rest/v1/suppressions")) return reply(200, opts.suppressed ? [{ id: 1 }] : []);
-      if (url.includes("/rest/v1/whatsapp_events")) return reply(201, {});
-
-      return (opts.evolution ?? (() => reply(200, {})))(url, init);
-    });
-
-  const call = (fetchImpl: ReturnType<typeof server>, body: unknown, e: SendEnv = env, authorization = "Bearer token") =>
-    handleSendRequest(
-      new Request("https://x.supabase.co/functions/v1/evolution-send", { method: "POST", headers: { authorization }, body: JSON.stringify(body) }),
-      e,
-      fetchImpl as never,
-    ).then(async (r) => ({ status: r.status, body: (await r.json()) as any }));
-
-  const evoCalls = (f: ReturnType<typeof server>) => f.mock.calls.filter(([u]) => String(u).startsWith("https://evo.example.com"));
-
-  it("sem login no app não envia nada", async () => {
-    const f = server({ loggedIn: false });
-
-    expect((await call(f, { action: "ping" })).status).toBe(401);
-    expect((await call(f, { action: "send", to: PHONE, text: "oi" }, env, "")).status).toBe(401);
-    expect(evoCalls(f)).toHaveLength(0);
+  it("sem login não faz nada", async () => {
+    for (const auth of ["", "Bearer anon"]) expect((await call({ action: "status" }, auth)).status).toBe(401);
+    expect(evo).not.toHaveBeenCalled();
   });
 
-  it("status: mostra o que falta configurar e o estado da conexão (falha da Evolution vira texto, não erro)", async () => {
-    const f = server();
+  it("enviar: grava, manda e o bot silencia", async () => {
+    await saveBotSettings({ enabled: true, audience: "ALL" });
+    const c = await ensureContact(PHONE);
 
-    expect((await call(f, { action: "ping" }, { ...env, apiKey: "" })).body).toMatchObject({ ok: true, configured: { url: true, key: false }, state: null });
-
-    const open = server({ evolution: () => reply(200, { instance: { state: "open" } }) });
-    expect((await call(open, { action: "ping" })).body).toMatchObject({ ok: true, state: "open", webhookUrl: "https://x.supabase.co/functions/v1/evolution-webhook" });
-
-    const bad = server({ evolution: () => reply(401, {}) });
-    const r = await call(bad, { action: "ping" });
-    expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ ok: true, state: null });
-    expect(r.body.error).toMatch(/recusou a chave/);
+    expect((await call({ action: "send", contactId: c.id, text: " Oi " })).body).toEqual({ ok: true });
+    expect(messages()[0]).toMatchObject({ body: "Oi", author: "HUMAN", status: "sent", wamid: "W1" });
+    expect(contact().handoff_reason).toBe("Você assumiu a conversa.");
   });
 
-  it("enviar: confere a lista de não contatar, manda pela Evolution e registra o envio", async () => {
-    const f = server({ evolution: () => reply(201, { key: { id: "3EB0X" } }) });
+  it("enviar: recusa quem pediu para parar, texto vazio e contato inexistente", async () => {
+    const c = await ensureContact(PHONE);
 
-    const r = await call(f, { action: "send", to: "+55 65 99225-0342", text: "Olá, tudo bem?", delayMs: 2500 });
-
-    expect(r).toEqual({ status: 200, body: { ok: true, id: "3EB0X" } });
-
-    const [url, init] = evoCalls(f)[0];
-    expect(url).toBe("https://evo.example.com/message/sendText/creava");
-    expect((init.headers as Record<string, string>).apikey).toBe("EVO-KEY");
-    expect(JSON.parse(String(init.body))).toMatchObject({ number: PHONE, text: "Olá, tudo bem?", delay: 2500 });
-
-    const logged = f.mock.calls.find(([u]) => String(u).includes("/rest/v1/whatsapp_events"))!;
-    expect(JSON.parse(String(logged[1]!.body))).toMatchObject({ wamid: "3EB0X", direction: "OUT", status: "sent", phone: PHONE, body: "Olá, tudo bem?" });
+    expect((await call({ action: "send", contactId: c.id, text: " " })).status).toBe(400);
+    expect((await call({ action: "send", to: PHONE, text: "oi" })).status).toBe(404);
+    await updateContact(c.id, { opted_out: 1 });
+    expect((await call({ action: "send", contactId: c.id, text: "oi" })).status).toBe(403);
+    expect(evo).not.toHaveBeenCalled();
   });
 
-  it("número na lista de não contatar: recusa SEM chamar a Evolution", async () => {
-    const f = server({ suppressed: true });
+  it("refazer ligação: segredo novo vai no cabeçalho e só vale depois de a Evolution aceitar", async () => {
+    evo.mockResolvedValueOnce(reply({ message: "x" }, 500));
+    expect((await call({ action: "repair" })).status).toBe(502);
+    expect(await readSecret("evolution_webhook_secret")).toBeNull();
 
-    const r = await call(f, { action: "send", to: PHONE, text: "Oi" });
+    expect((await call({ action: "repair" })).body).toEqual({ ok: true });
 
-    expect(r.status).toBe(403);
-    expect(r.body.error).toMatch(/pediu para não ser contatado/);
-    expect(evoCalls(f)).toHaveLength(0);
+    const sent = JSON.parse(evo.mock.calls[1][1].body);
+    const secret = await readSecret("evolution_webhook_secret");
+
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(sent.headers["x-webhook-secret"]).toBe(secret);
+    expect(sent.url).toBe("https://x.supabase.co/functions/v1/evolution-webhook");
   });
 
-  it("valida número e texto; licença exigida pela Evolution vira aviso claro", async () => {
-    const f = server();
+  it("nova conversa: só com número que tem WhatsApp", async () => {
+    evo.mockResolvedValueOnce(reply([{ number: PHONE, exists: false }]));
+    expect((await call({ action: "start", phone: "65 99225-0342" })).body.error).toMatch(/não tem WhatsApp/);
 
-    expect((await call(f, { action: "send", to: "123", text: "oi" })).status).toBe(400);
-    expect((await call(f, { action: "send", to: PHONE, text: "  " })).status).toBe(400);
-    expect((await call(f, { action: "nada" })).status).toBe(400);
-
-    const licensed = server({ evolution: () => reply(503, { code: "LICENSE_REQUIRED" }) });
-    const r = await call(licensed, { action: "send", to: PHONE, text: "oi" });
-
-    expect(r.status).toBe(503);
-    expect(r.body).toMatchObject({ ok: false, code: "LICENSE_REQUIRED" });
-    expect(r.body.error).toMatch(/ativação de licença/);
+    evo.mockResolvedValueOnce(reply([{ number: "556592250342", exists: true }]));
+    expect((await call({ action: "start", phone: "65 99225-0342" })).body.ok).toBe(true);
+    expect(contact()).toMatchObject({ phone: PHONE, wa_number: "556592250342" });
   });
 
-  it("conectar devolve o QR Code; criar instância já configura o webhook (e aproveita a que já existe)", async () => {
-    const qr = server({ evolution: () => reply(200, { base64: "data:image/png;base64,QR", pairingCode: null }) });
+  it("arquivo: baixa pela mensagem original", async () => {
+    const c = await ensureContact(PHONE);
+    const m = await insertMessage({ contactId: c.id, wamid: "M", direction: "IN", author: "CONTACT", body: "Foto", media: "image", raw: '{"key":{"id":"M"}}', status: "received" });
 
-    expect((await call(qr, { action: "connect" })).body).toEqual({ ok: true, qr: "data:image/png;base64,QR", pairingCode: null });
-
-    const exists = server({
-      evolution: (url) => (url.endsWith("/instance/create") ? reply(403, { response: { message: ['This name "creava" is already in use.'] } }) : reply(200, { success: true })),
-    });
-    // instância que já existe: segue e só garante o webhook
-    expect((await call(exists, { action: "create" })).body).toEqual({ ok: true });
-    expect(evoCalls(exists).some(([u]) => String(u).includes("/webhook/set/"))).toBe(true);
-
-    // erro que não é "já existe" NÃO é engolido
-    const refused = server({ evolution: () => reply(401, {}) });
-    expect((await call(refused, { action: "create" })).status).toBe(502);
-
-    const ok = server({ evolution: () => reply(201, {}) });
-    expect((await call(ok, { action: "create" })).body).toEqual({ ok: true });
-
-    const hook = evoCalls(ok).find(([u]) => String(u).includes("/webhook/set/"))!;
-    expect(JSON.parse(String(hook[1].body)).url).toBe("https://x.supabase.co/functions/v1/evolution-webhook?secret=segredo");
-
-    expect((await call(ok, { action: "create" }, { ...env, webhookSecret: "" })).status).toBe(503);
+    evo.mockResolvedValueOnce(reply({ base64: "AAAA", mimetype: "image/jpeg" }));
+    expect((await call({ action: "media", messageId: m!.id })).body).toEqual({ ok: true, base64: "AAAA", mimetype: "image/jpeg", fileName: null });
+    expect(JSON.parse(evo.mock.calls[0][1].body).message).toEqual({ key: { id: "M" } });
   });
 
-  it("checar números", async () => {
-    const f = server({ evolution: () => reply(200, [{ number: PHONE, exists: true }]) });
+  it("chave do Claude: confere antes de guardar e nunca devolve", async () => {
+    const key = "sk-ant-api03-0123456789abcdefghij";
 
-    expect((await call(f, { action: "check", numbers: [PHONE] })).body).toEqual({ ok: true, numbers: [{ number: PHONE, exists: true }] });
+    expect((await call({ action: "claude-key", key: "abc" })).status).toBe(400);
+
+    evo.mockResolvedValueOnce(reply({ error: { message: "invalid" } }, 401));
+    expect((await call({ action: "claude-key", key })).body.error).toMatch(/recusada/);
+    expect((await call({ action: "claude-status" })).body).toEqual({ ok: true, configured: false });
+
+    expect((await call({ action: "claude-key", key })).body).toEqual({ ok: true });
+    expect((await call({ action: "claude-status" })).body).toEqual({ ok: true, configured: true });
+  });
+
+  it("testar o bot usa o texto ainda não salvo e não manda nada ao WhatsApp", async () => {
+    const res = await call({ action: "bot-test", instructions: "Abrimos às 8h", turns: [{ role: "user", content: "Que horas abre?" }] });
+
+    expect(res.body.answer.message).toBe("Olá! Como posso ajudar?");
+    expect(claude.mock.calls[0][0].system).toContain("Abrimos às 8h");
+    expect(evo).not.toHaveBeenCalled();
+    expect(messages()).toHaveLength(0);
   });
 });
 
-describe("funções geradas", () => {
-  it("os arquivos em supabase/functions são exatamente o que o código do app gera hoje", async () => {
-    const { FUNCTIONS, bundle } = await import("../../scripts/build-functions.mjs");
+describe("peças do bot", () => {
+  it("configuração inicial é a segura: desligado e só para liberados", async () => {
+    expect(await loadBotSettings()).toMatchObject({ enabled: false, audience: "SELECTED", model: "claude-sonnet-5-6", hoursStart: 0, hoursEnd: 24 });
+  });
+
+  it("histórico para o Claude: começa pela pessoa e alterna", () => {
+    const m = (direction: "IN" | "OUT", body: string, media: "image" | null = null) => ({ direction, body, media });
+
+    expect(toTurns([m("OUT", "x"), m("IN", "a"), m("IN", "Foto", "image"), m("OUT", "b"), m("IN", "c")])).toEqual([
+      { role: "user", content: "a\n[arquivo enviado: Foto]" },
+      { role: "assistant", content: "b" },
+      { role: "user", content: "c" },
+    ]);
+  });
+
+  it("pedido de parar x atendimento normal", () => {
+    for (const t of ["Pare", "SAIR", "sair, por favor", "Para de mandar mensagem", "me tira dessa lista", "não quero mais receber mensagens"]) expect(isOptOut(t), t).toBe(true);
+    for (const t of ["Quero cancelar meu pedido", "cancelar", "não quero esse modelo", "chega amanhã?", "para enviar para casa", "pode parar aqui na frente?"]) expect(isOptOut(t), t).toBe(false);
+  });
+
+  it("Claude: tenta de novo em sobrecarga; resposta cortada ou sem chave vira erro", async () => {
+    const f = vi.fn()
+      .mockResolvedValueOnce(new Response("{}", { status: 529 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ stop_reason: "end_turn", content: [{ type: "text", text: '{"a":1}' }] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ stop_reason: "max_tokens", content: [] })));
+    const request = { model: "m", system: "s", turns: [], schema: {} };
+    const client = claudeClient({ apiKey: "k", fetchImpl: f, sleep: async () => undefined });
+
+    expect(await client(request)).toEqual({ a: 1 });
+    await expect(client(request)).rejects.toThrow(/incompleta/);
+    await expect(claudeClient({ fetchImpl: f })(request)).rejects.toThrow(/Falta a chave/);
+  });
+});
+
+describe("arquivos gerados e banco", () => {
+  const root = path.resolve(__dirname, "../..");
+
+  it("supabase/functions está em dia com o código (npm run build:functions)", async () => {
+    const { FUNCTIONS, bundle } = await import(/* @vite-ignore */ path.join(root, "scripts/build-functions.mjs"));
 
     for (const fn of FUNCTIONS) {
-      const file = path.resolve(__dirname, "../../supabase/functions", fn.name, "index.ts");
-      const { code } = await bundle(fn);
+      expect(fs.readFileSync(path.join(root, "supabase/functions", fn.name, "index.ts"), "utf8") === (await bundle(fn)).code, fn.name).toBe(true);
+    }
+  });
 
-      expect(fs.readFileSync(file, "utf8"), `${fn.name} desatualizado: rode npm run build:functions`).toBe(code);
-      // nada do app que só existe no navegador/Tauri pode ir para o servidor
-      expect(code).not.toMatch(/@tauri-apps|localStorage|window\./);
+  it("as tabelas dos testes têm as mesmas colunas do schema.sql", () => {
+    const sql = fs.readFileSync(path.join(root, "supabase/schema.sql"), "utf8");
+
+    for (const table of ["settings", "app_secrets", "chat_contacts", "chat_messages"]) {
+      const body = sql.match(new RegExp(`create table if not exists ${table} \\(([\\s\\S]*?)\\n\\);`))![1];
+      const columns = [...body.matchAll(/^ {2}([a-z_]+) /gm)].map((m) => m[1]);
+      const actual = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+
+      expect(actual, table).toEqual(columns);
     }
   });
 });

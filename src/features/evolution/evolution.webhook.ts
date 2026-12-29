@@ -5,6 +5,8 @@
  * O conteúdo bruto fica guardado em `raw` para conferência.
  */
 
+import type { Media, MessageStatus } from "../chat/chat.types";
+
 export type EvoEventKind = "IN" | "OUT_HUMAN" | "OUT_API" | "STATUS";
 
 export interface EvoEvent {
@@ -15,10 +17,9 @@ export interface EvoEvent {
   name: string | null;
   body: string | null;
   /** Tipo de mídia quando a mensagem não é texto. */
-  media: "audio" | "image" | "video" | "document" | "sticker" | "location" | "contact" | "other" | null;
+  media: Media | null;
   eventAt: string | null;
-  /** received | human | sent | delivered | read | failed */
-  status: string;
+  status: MessageStatus;
   raw: string;
 }
 
@@ -50,7 +51,9 @@ function phoneOf(msg: any): string | null {
       toPhone(key.remoteJidAlt) ??
       toPhone(msg?.remoteJidAlt) ??
       toPhone(key.senderPn) ??
-      toPhone(msg?.senderPn)
+      toPhone(msg?.senderPn) ??
+      // Sem o número, o próprio identificador: dá para conversar, e a mensagem não se perde.
+      key.remoteJid
     );
   }
 
@@ -71,7 +74,7 @@ const seconds = (ts: unknown): string | null => {
   return Number.isFinite(n) && n > 0 ? new Date(n * 1000).toISOString() : null;
 };
 
-/** Mídia sem texto vira um aviso (o conteúdo real só se vê no WhatsApp): nunca inventamos. */
+/** Texto da mensagem. Mídia vira a legenda (ou o nome do tipo) mais o campo `media`. */
 function textOf(message: any): { body: string; media: EvoEvent["media"] } | null {
   if (!message || typeof message !== "object") return null;
 
@@ -90,36 +93,22 @@ function textOf(message: any): { body: string; media: EvoEvent["media"] } | null
 
   if (typeof plain === "string" && plain.trim()) return { body: plain, media: null };
 
-  if (m.audioMessage) {
-    return { body: "[áudio recebido: abra no WhatsApp para ouvir]", media: "audio" };
-  }
+  const caption = (part: any): string | null =>
+    typeof part?.caption === "string" && part.caption.trim() ? part.caption : null;
+  const doc = m.documentMessage ?? m.documentWithCaptionMessage?.message?.documentMessage;
 
-  if (m.imageMessage) {
-    const c = m.imageMessage.caption;
-
-    return { body: `[imagem recebida${c ? `: ${c}` : ""}]`, media: "image" };
-  }
-
-  if (m.videoMessage) {
-    const c = m.videoMessage.caption;
-
-    return { body: c ? `[vídeo recebido: ${c}]` : "[vídeo recebido: abra no WhatsApp]", media: "video" };
-  }
-
-  if (m.documentMessage || m.documentWithCaptionMessage) {
-    const c = m.documentMessage?.caption ?? m.documentWithCaptionMessage?.message?.documentMessage?.caption;
-
-    return { body: c ? `[documento recebido: ${c}]` : "[documento recebido: abra no WhatsApp]", media: "document" };
-  }
-
-  if (m.stickerMessage) return { body: "[figurinha recebida]", media: "sticker" };
-  if (m.locationMessage || m.liveLocationMessage) return { body: "[localização recebida]", media: "location" };
-  if (m.contactMessage || m.contactsArrayMessage) return { body: "[contato recebido: abra no WhatsApp]", media: "contact" };
+  if (m.audioMessage) return { body: "Áudio", media: "audio" };
+  if (m.imageMessage) return { body: caption(m.imageMessage) ?? "Foto", media: "image" };
+  if (m.videoMessage) return { body: caption(m.videoMessage) ?? "Vídeo", media: "video" };
+  if (doc) return { body: caption(doc) ?? doc.fileName ?? doc.title ?? "Documento", media: "document" };
+  if (m.stickerMessage) return { body: "Figurinha", media: "sticker" };
+  if (m.locationMessage || m.liveLocationMessage) return { body: "Localização", media: "location" };
+  if (m.contactMessage || m.contactsArrayMessage) return { body: "Contato", media: "contact" };
 
   return null;
 }
 
-const STATUS_MAP: Record<string, string> = {
+const STATUS_MAP: Record<string, MessageStatus> = {
   server_ack: "sent",
   delivery_ack: "delivered",
   delivered: "delivered",
@@ -171,7 +160,7 @@ export function parseEvolutionPayload(
         body: text.body,
         media: text.media,
         eventAt: seconds(msg?.messageTimestamp),
-        status: kind === "IN" ? "received" : kind === "OUT_HUMAN" ? "human" : "sent",
+        status: kind === "IN" ? "received" : "sent",
         raw: JSON.stringify(msg),
       });
     }

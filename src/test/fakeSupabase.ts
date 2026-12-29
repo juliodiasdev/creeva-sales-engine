@@ -54,7 +54,7 @@ function condition(col: string, op: string, value: unknown): Filter {
 function parseOr(expr: string): Filter {
   const parts = expr.split(",").map((part) => {
     const [col, op, ...rest] = part.split(".");
-    const raw = rest.join(".");
+    const raw = rest.join(".").replace(/^"|"$/g, "");
     return condition(col, op, raw === "null" ? null : raw);
   });
 
@@ -284,20 +284,5 @@ class Query implements PromiseLike<unknown> {
 export function createFakeSupabase(db: DatabaseSync) {
   return {
     from: (table: string) => new Query(db, table),
-    rpc: async (name: string) => {
-      if (name === "reset_identity_sequences") {
-        const tables = db
-          .prepare("SELECT name FROM sqlite_sequence")
-          .all() as { name: string }[];
-
-        for (const { name: table } of tables) {
-          db.prepare(
-            `UPDATE sqlite_sequence SET seq = (SELECT COALESCE(MAX(id), 0) FROM ${ident(table)}) WHERE name = ?`,
-          ).run(table);
-        }
-      }
-
-      return { data: null, error: null };
-    },
   };
 }

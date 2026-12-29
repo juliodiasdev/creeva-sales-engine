@@ -1,253 +1,114 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useState } from "react";
+import { Search, UserRoundPlus } from "lucide-react";
 
-import {
-  bestApproach,
-  loadContactList,
-} from "../features/contacts/contacts.service";
-import type { ContactListItem } from "../features/contacts/contacts.service";
-import { ChannelButtons } from "../features/contacts/ChannelButtons";
-import { suppressedCompanyIds } from "../features/compliance/suppression.service";
+import { Avatar, NewConversation } from "../components/ui";
+import { botStateFor } from "../features/bot/bot.settings";
+import type { BotState } from "../features/bot/bot.settings";
+import { contactName, fold, listTime, tagList } from "../features/chat/display";
+import { formatPhone } from "../features/chat/phone";
+import { startConversation } from "../features/chat/server.client";
+import type { ChatState } from "../useChat";
 
-import { EnrichDialog } from "../features/enrichment/EnrichDialog";
-import { loadExportData } from "../features/export/export.service";
-import { downloadCsv, downloadXlsx } from "../features/export/download";
+const WHO: Record<BotState, string> = {
+  ACTIVE: "Bot",
+  DISABLED: "Bot, quando ligado",
+  HUMAN: "Você",
+  OFF: "Você",
+  NOT_SELECTED: "Você",
+  OPTED_OUT: "Pediu para parar",
+};
 
-import { label, LEAD_STATUS_LABEL } from "../lib/labels";
-import { ErrorMessage } from "../components/ErrorMessage";
-import { errorMessage } from "../lib/format";
+const SHOWN = 300;
 
-const PAGE = 300;
+export function ContactsPage({ chat, onOpen }: { chat: ChatState; onOpen: (id: number) => void }) {
+  const [query, setQuery] = useState("");
+  const [tag, setTag] = useState("");
+  const [creating, setCreating] = useState(false);
 
-export function ContactsPage({
-  onOpenCompany,
-}: {
-  onOpenCompany: (id: number) => void;
-}) {
-  const [items, setItems] = useState<ContactListItem[]>([]);
-  const [limit, setLimit] = useState(PAGE);
-  const [search, setSearch] = useState("");
-  const [onlyWhatsapp, setOnlyWhatsapp] = useState(false);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [enriching, setEnriching] = useState(false);
-  const [busy, setBusy] = useState("");
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-
-  const [blockedIds, setBlockedIds] = useState<Set<number>>(new Set());
-
-  const load = useCallback(async () => {
-    try {
-      const rows = await loadContactList(limit);
-
-      setItems(rows);
-      setBlockedIds(await suppressedCompanyIds(rows.map((r) => Number(r.company.id))));
-    } catch (err) {
-      setError(errorMessage(err, "Erro ao carregar contatos."));
-    }
-  }, [limit]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-
-    return items.filter(
-      (item) =>
-        (!q ||
-          [item.company.name, item.company.segment, item.company.city]
-            .join(" ")
-            .toLowerCase()
-            .includes(q)) &&
-        (!onlyWhatsapp || item.channels.some((c) => c.kind === "WHATSAPP")),
-    );
-  }, [items, search, onlyWhatsapp]);
-
-  async function exportFile(kind: "xlsx" | "csv") {
-    try {
-      setError("");
-      setBusy(kind);
-      const data = await loadExportData();
-
-      const path =
-        kind === "xlsx" ? await downloadXlsx(data) : await downloadCsv(data);
-
-      setMessage(
-        path
-          ? `Planilha salva (${data.companies.length} empresa(s)): ${path}`
-          : "Exportação cancelada.",
-      );
-    } catch (err) {
-      setError(errorMessage(err, "Erro ao gerar a planilha."));
-    } finally {
-      setBusy("");
-    }
-  }
-
-  const toggle = (id: number) =>
-    setSelected((current) => {
-      const next = new Set(current);
-
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-
-      return next;
-    });
+  const contacts = chat.contacts ?? [];
+  const allTags = [...new Set(contacts.flatMap((c) => tagList(c.tags)))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const text = fold(query.trim());
+  const digits = query.replace(/\D/g, "");
+  const found = contacts
+    .filter(
+      (c) =>
+        (!tag || tagList(c.tags).includes(tag)) &&
+        (!text || fold(`${c.custom_name ?? ""} ${c.name ?? ""} ${c.tags} ${c.notes ?? ""}`).includes(text) || (digits.length >= 3 && c.phone.includes(digits))),
+    )
+    .sort((a, b) => contactName(a).localeCompare(contactName(b), "pt-BR"));
 
   return (
-    <>
-      <section className="panel">
-        <div className="panel-title">
-          <div>
-            <span className="eyebrow">CONTATOS</span>
-            <h2>Todos os contatos</h2>
-            <p className="muted">
-              Clique em um canal para abrir direto no WhatsApp, Instagram,
-              Facebook, LinkedIn, e-mail ou telefone.
-            </p>
-          </div>
+    <div className="page">
+      <header className="page-head">
+        <h1>
+          Contatos <span className="count-title">{contacts.length}</span>
+        </h1>
+        <button type="button" className="button primary" onClick={() => setCreating(true)}>
+          <UserRoundPlus size={17} strokeWidth={2} aria-hidden="true" />
+          Novo contato
+        </button>
+      </header>
 
-          <div className="outreach-actions">
-            <button
-              type="button"
-              disabled={!!busy}
-              onClick={() => void exportFile("xlsx")}
-            >
-              {busy === "xlsx" ? "Gerando…" : "Exportar Excel"}
-            </button>
+      <div className="toolbar">
+        <label className="search">
+          <Search size={16} strokeWidth={2} aria-hidden="true" />
+          <span className="sr-only">Buscar contatos</span>
+          <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Nome, número, etiqueta ou anotação" />
+        </label>
+        {allTags.length > 0 && (
+          <select aria-label="Etiqueta" value={tag} onChange={(e) => setTag(e.target.value)}>
+            <option value="">Todas as etiquetas</option>
+            {allTags.map((t) => <option key={t}>{t}</option>)}
+          </select>
+        )}
+      </div>
 
-            <button
-              type="button"
-              className="secondary"
-              disabled={!!busy}
-              onClick={() => void exportFile("csv")}
-            >
-              CSV
-            </button>
-          </div>
+      {chat.contacts !== null && found.length === 0 ? (
+        <p className="empty-page">
+          {contacts.length === 0 ? "Quem escrever para o seu número entra aqui sozinho." : "Nenhum contato encontrado."}
+        </p>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Nome</th><th>WhatsApp</th><th>Etiquetas</th><th>Quem responde</th><th>Última mensagem</th></tr>
+            </thead>
+            <tbody>
+              {found.slice(0, SHOWN).map((c) => {
+                const name = contactName(c);
+
+                return (
+                  <tr key={c.id} onClick={() => onOpen(c.id)}>
+                    <td>
+                      <button type="button" className="cell-name" title="Abrir conversa">
+                        <Avatar name={name} />
+                        {name}
+                      </button>
+                    </td>
+                    <td className="number">{formatPhone(c.phone)}</td>
+                    <td><span className="tags">{tagList(c.tags).map((t) => <span key={t} className="tag">{t}</span>)}</span></td>
+                    <td>{chat.settings ? WHO[botStateFor(c, chat.settings)] : ""}</td>
+                    <td className="number">{listTime(c.last_message_at)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {found.length > SHOWN && <p className="empty-list">Mostrando {SHOWN} de {found.length}. Use a busca para achar os outros.</p>}
         </div>
+      )}
 
-        <div className="outreach-actions">
-          <input
-            className="grow"
-            placeholder="Buscar por empresa, segmento ou cidade"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+      {creating && (
+        <NewConversation
+          onClose={() => setCreating(false)}
+          onStart={async (phone) => {
+            const id = await startConversation(phone);
 
-          <label className="check inline">
-            <input
-              type="checkbox"
-              checked={onlyWhatsapp}
-              onChange={(e) => setOnlyWhatsapp(e.target.checked)}
-            />
-            <span>Só com WhatsApp</span>
-          </label>
-
-          <button
-            type="button"
-            className="secondary"
-            disabled={selected.size === 0}
-            onClick={() => setEnriching(true)}
-          >
-            Enriquecer selecionadas ({selected.size})
-          </button>
-        </div>
-
-        {message && <p className="muted">{message}</p>}
-        <ErrorMessage message={error} />
-      </section>
-
-      {enriching && (
-        <EnrichDialog
-          companyIds={[...selected]}
-          onClose={() => setEnriching(false)}
-          onStarted={() => {
-            setEnriching(false);
-            setSelected(new Set());
-            setMessage(
-              "Enriquecimento iniciado. Acompanhe em Discovery → Jobs e recarregue esta lista depois.",
-            );
+            await chat.refresh();
+            onOpen(id);
           }}
         />
       )}
-
-      <section className="panel">
-        <div className="panel-title">
-          <h2>Empresas</h2>
-          <span className="counter">
-            {visible.length} de {items.length}
-          </span>
-        </div>
-
-        {visible.length === 0 ? (
-          <div className="empty">Nenhum contato encontrado.</div>
-        ) : (
-          <div className="tasks-list">
-            {visible.map(({ company, channels, approaches, score }) => {
-              const wa = bestApproach(approaches, "WHATSAPP");
-
-              return (
-                <article className="task-item contact-row" key={company.id}>
-                  <input
-                    type="checkbox"
-                    aria-label={`Selecionar ${company.name}`}
-                    checked={selected.has(company.id)}
-                    onChange={() => toggle(company.id)}
-                  />
-
-                  <div className="task-body">
-                    <strong
-                      className="clickable"
-                      onClick={() => onOpenCompany(company.id)}
-                    >
-                      {company.name}
-                    </strong>
-
-                    <p>
-                      {[company.segment, company.city, company.state]
-                        .filter(Boolean)
-                        .join(" · ") || "—"}
-                      {score !== null ? ` · pontuação ${score}` : ""}
-                    </p>
-
-                    <ChannelButtons
-                      channels={channels}
-                      message={wa?.message}
-                      subject={`Contato — ${company.name}`}
-                      size="small"
-                      blocked={blockedIds.has(Number(company.id))}
-                    />
-                  </div>
-
-                  <div className="task-actions">
-                    <span className="status">{label(LEAD_STATUS_LABEL, company.lead_status)}</span>
-
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={() => onOpenCompany(company.id)}
-                    >
-                      Abordagens
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-
-        {items.length >= limit && (
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => setLimit((l) => l + PAGE)}
-          >
-            Carregar mais
-          </button>
-        )}
-      </section>
-    </>
+    </div>
   );
 }

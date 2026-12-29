@@ -216,18 +216,17 @@ export async function createInstance(
 }
 
 /**
- * Aponta o webhook da instância para a função do Supabase. O segredo vai no cabeçalho
- * E na URL (a documentação não deixa claro se os cabeçalhos são repassados: a URL garante).
+ * Aponta o webhook da instância para a função do Supabase. O segredo vai SÓ no cabeçalho:
+ * na URL ele ficaria escrito nos registros de acesso do servidor.
  */
 export async function setWebhook(
   cfg: EvolutionConfig,
   webhook: { url: string; secret: string },
   fetchImpl?: Fetch,
 ): Promise<void> {
-  const url = `${webhook.url}${webhook.url.includes("?") ? "&" : "?"}secret=${enc(webhook.secret)}`;
   const flat = {
     enabled: true,
-    url,
+    url: webhook.url,
     events: WEBHOOK_EVENTS,
     headers: { "x-webhook-secret": webhook.secret },
     base64: false,
@@ -293,9 +292,10 @@ export async function sendText(
   options: { delayMs?: number } = {},
   fetchImpl?: Fetch,
 ): Promise<SentText> {
-  const number = digits(to);
+  // "…@lid": contato com o número oculto, a Evolution aceita o identificador inteiro.
+  const number = to.endsWith("@lid") ? to : digits(to);
 
-  if (number.length < 10 || number.length > 15) {
+  if (!to.endsWith("@lid") && (number.length < 10 || number.length > 15)) {
     throw new EvolutionError("Número de destino inválido.");
   }
 
@@ -333,4 +333,32 @@ export async function sendText(
   const data = must(res!) as { key?: { id?: string }; id?: string };
 
   return { id: data?.key?.id ?? data?.id ?? null };
+}
+
+export interface MediaFile {
+  base64: string;
+  mimetype: string;
+  fileName: string | null;
+}
+
+/** Baixa o arquivo (foto, áudio, documento…) de uma mensagem recebida. */
+export async function downloadMedia(cfg: EvolutionConfig, message: unknown, fetchImpl?: Fetch): Promise<MediaFile> {
+  const data = must(
+    await evoRequest<{ base64?: string; mimetype?: string; fileName?: string }>(
+      cfg,
+      "POST",
+      `/chat/getBase64FromMediaMessage/${enc(cfg.instance)}`,
+      { message, convertToMp4: false },
+      fetchImpl,
+    ),
+  );
+
+  if (!data?.base64) throw new EvolutionError("O WhatsApp não tem mais este arquivo.");
+
+  return { base64: data.base64, mimetype: data.mimetype ?? "application/octet-stream", fileName: data.fileName ?? null };
+}
+
+/** Desconecta o número (o mesmo que "Sair" em Aparelhos conectados). */
+export async function logoutInstance(cfg: EvolutionConfig, fetchImpl?: Fetch): Promise<void> {
+  must(await evoRequest(cfg, "DELETE", `/instance/logout/${enc(cfg.instance)}`, undefined, fetchImpl));
 }
