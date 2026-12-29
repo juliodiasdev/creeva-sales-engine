@@ -2,7 +2,7 @@ import { Fragment } from "react";
 
 import { openExternal } from "../../lib/opener";
 
-import { splitRichText } from "./richtext";
+import { splitRichText } from "./splitText";
 
 /** Texto do WhatsApp: links, *negrito*, _itálico_ e ~riscado~. */
 export function RichText({ text }: { text: string }) {

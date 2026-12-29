@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { dayLabel, fold, initials, tagList } from "./display";
 import { contactKey, formatPhone, parseTypedPhone } from "./phone";
-import { splitRichText } from "./richtext";
+import { splitRichText } from "./splitText";
 
 describe("telefone", () => {
   it("o mesmo celular com e sem o 9 é um contato só; fixo e exterior não mudam", () => {
