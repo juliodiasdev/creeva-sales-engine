@@ -11,6 +11,11 @@ on:
         type: choice
         options: [todos, windows, mac, mac-teste]
         default: todos
+      maquina:
+        description: Máquina do instalador de Mac (troque se a fila estiver parada)
+        type: choice
+        options: [macos-15, macos-14, macos-26, macos-15-intel]
+        default: macos-15
 
 permissions:
   contents: write
@@ -60,7 +65,7 @@ jobs:
   mac:
     needs: release
     if: ${{ !cancelled() && !failure() && inputs.alvo != 'windows' }}
-    runs-on: macos-15
+    runs-on: ${{ inputs.maquina || 'macos-15' }}
 
     steps:
       - uses: actions/checkout@v4
