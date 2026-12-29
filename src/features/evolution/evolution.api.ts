@@ -175,6 +175,16 @@ export async function connectInstance(cfg: EvolutionConfig, fetchImpl?: Fetch): 
   };
 }
 
+/** Número conectado na instância (null quando a Evolution não informa). */
+export async function getOwnerNumber(cfg: EvolutionConfig, fetchImpl?: Fetch): Promise<string | null> {
+  const data = must(
+    await evoRequest<any>(cfg, "GET", `/instance/fetchInstances?instanceName=${enc(cfg.instance)}`, undefined, fetchImpl),
+  );
+  const jid = (Array.isArray(data) ? data[0] : data)?.ownerJid;
+
+  return typeof jid === "string" ? digits(jid.split("@")[0].split(":")[0]) || null : null;
+}
+
 /** Eventos que o bot usa. */
 export const WEBHOOK_EVENTS = [
   "MESSAGES_UPSERT",
@@ -359,6 +369,10 @@ export async function downloadMedia(cfg: EvolutionConfig, message: unknown, fetc
 }
 
 /** Desconecta o número (o mesmo que "Sair" em Aparelhos conectados). */
+export async function deleteInstance(cfg: EvolutionConfig, fetchImpl?: Fetch): Promise<void> {
+  must(await evoRequest(cfg, "DELETE", `/instance/delete/${enc(cfg.instance)}`, undefined, fetchImpl));
+}
+
 export async function logoutInstance(cfg: EvolutionConfig, fetchImpl?: Fetch): Promise<void> {
   must(await evoRequest(cfg, "DELETE", `/instance/logout/${enc(cfg.instance)}`, undefined, fetchImpl));
 }

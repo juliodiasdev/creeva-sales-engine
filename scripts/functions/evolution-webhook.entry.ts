@@ -6,20 +6,20 @@ import { handleWebhookRequest } from "../../src/server/evolutionWebhook.handler"
 declare const Deno: any;
 declare const EdgeRuntime: any;
 
-const config = () => ({
+const config = (instance: string) => ({
   baseUrl: Deno.env.get("EVOLUTION_API_URL") ?? "",
   apiKey: Deno.env.get("EVOLUTION_API_KEY") ?? "",
-  instance: Deno.env.get("EVOLUTION_INSTANCE") ?? "",
+  instance,
 });
 
 Deno.serve((req: Request) =>
   handleWebhookRequest(
     req,
-    { secret: Deno.env.get("EVOLUTION_WEBHOOK_SECRET") ?? "", instance: config().instance },
+    { secret: Deno.env.get("EVOLUTION_WEBHOOK_SECRET") ?? "", instance: Deno.env.get("EVOLUTION_INSTANCE") ?? "" },
     {
       deps: {
         claude: claudeClient(),
-        send: (to, text, delayMs) => sendText(config(), to, text, { delayMs }),
+        send: (to, text, delayMs, channel) => sendText(config(channel), to, text, { delayMs }),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         now: () => new Date(),
         debounceMs: 6_000,

@@ -18,6 +18,8 @@ import { createAgent } from "../features/bot/agents";
 import { isOptOut } from "../features/bot/optout";
 import { createFlow, menuTemplate, updateFlow } from "../features/flow/flows";
 import { claudeClient } from "../features/ai/anthropic.client";
+import { activateChannel, setNextChannel } from "../features/chat/channel";
+import { listContacts } from "../features/chat/chat.queries";
 import { ensureContact, insertMessage, lastMessages, updateContact } from "../features/chat/chat.repository";
 
 import { handleSendRequest } from "./evolutionSend.handler";
@@ -99,7 +101,7 @@ describe("webhook", () => {
       ["CONTACT", "received", "A", 0],
       ["BOT", "sent", "out-1", 1],
     ]);
-    expect(send).toHaveBeenCalledWith(PHONE, "Olá! Como posso ajudar?", expect.any(Number));
+    expect(send).toHaveBeenCalledWith(PHONE, "Olá! Como posso ajudar?", expect.any(Number), "creava");
   });
 
   it("entrega repetida não duplica nem responde de novo; com e sem o 9 é a mesma pessoa", async () => {
@@ -243,6 +245,17 @@ describe("webhook", () => {
     expect(withinHours(18, 8, 18)).toBe(false);
     expect(withinHours(2, 18, 8)).toBe(true);
     expect(withinHours(23, 0, 24)).toBe(true);
+  });
+
+  it("número novo: recebe e responde pela conexão dele; o anterior deixa de contar", async () => {
+    await setNextChannel("creava-2");
+    await post({ ...event("N1", { conversation: "Oi" }), instance: "creava-2" });
+    expect(contact()).toMatchObject({ channel: "creava-2", phone: PHONE });
+    expect(send).toHaveBeenLastCalledWith(PHONE, expect.any(String), expect.any(Number), "creava-2");
+
+    await activateChannel("creava-2", "creava");
+    await say("V1", "Pelo antigo");
+    expect(messages().map((m) => m.wamid)).toEqual(["N1", "out-1"]);
   });
 
   it("primeira resposta se apresenta, as outras não", async () => {
@@ -412,6 +425,82 @@ describe("evolution-send", () => {
     expect(secret).toMatch(/^[0-9a-f]{64}$/);
     expect(sent.headers["x-webhook-secret"]).toBe(secret);
     expect(sent.url).toBe("https://x.supabase.co/functions/v1/evolution-webhook");
+  });
+
+  describe("trocar de número", () => {
+    /** Evolution de mentira: estado de cada conexão. */
+    let states: Record<string, string>;
+    const calls = () => evo.mock.calls.map(([url, init]) => `${init.method} ${String(url).replace("https://evo", "")}`);
+    const novoCanal = () => Object.keys(states).find((n) => n !== "creava")!;
+    const connects = () => calls().filter((c) => c.includes("/instance/connect/"));
+
+    beforeEach(() => {
+      states = { creava: "open" };
+      evo.mockImplementation(async (url: string, init: RequestInit) => {
+        const name = url.split("/").pop()!;
+
+        if (url.includes("connectionState")) return states[name] ? reply({ instance: { state: states[name] } }) : reply({ message: "instance does not exist" }, 404);
+        if (url.endsWith("/instance/create")) states[JSON.parse(String(init.body)).instanceName] = "connecting";
+        if (url.includes("/instance/connect/")) return reply({ base64: "QR" });
+        if (url.includes("fetchInstances")) return reply([{ ownerJid: "5565911112222:7@s.whatsapp.net" }]);
+
+        return reply({});
+      });
+    });
+
+    it("o novo só vale quando entra; cada número tem a sua lista e dá para voltar", async () => {
+      await writeSecret("evolution_webhook_secret", "s");
+      await ensureContact(PHONE, "Do pessoal");
+
+      expect((await call({ action: "switch" })).body.qr).toMatch(/QR$/);
+      expect((await call({ action: "status" })).body).toMatchObject({ channel: "creava", pending: true, state: "open" });
+      expect(calls().some((c) => c.includes("logout"))).toBe(false);
+      // O segredo não muda: o número atual continua recebendo.
+      expect(await readSecret("evolution_webhook_secret")).toBe("s");
+
+      states[novoCanal()] = "open";
+      expect((await call({ action: "status" })).body).toMatchObject({ channel: novoCanal(), pending: false, previous: true, synced: false, number: "5565911112222" });
+      expect(await listContacts()).toEqual([]);
+
+      const novo = await ensureContact(PHONE, "Do novo", novoCanal());
+      expect((await listContacts()).map((c) => c.name)).toEqual(["Do novo"]);
+      await call({ action: "send", contactId: novo.id, text: "oi" });
+      expect(calls()).toContain(`POST /message/sendText/${novoCanal()}`);
+      // Conversa do número anterior não sai pelo novo.
+      expect((await call({ action: "send", contactId: contact().id, text: "oi" })).status).toBe(409);
+
+      // Voltar é na hora, sem QR Code, e a lista de antes reaparece.
+      expect((await call({ action: "switch-back" })).body.ok).toBe(true);
+      expect((await call({ action: "status" })).body).toMatchObject({ channel: "creava", previous: true });
+      expect((await listContacts()).map((c) => c.name)).toEqual(["Do pessoal"]);
+      expect(calls().some((c) => c.startsWith("DELETE"))).toBe(false);
+
+      await call({ action: "switch-back" });
+      await call({ action: "previous-logout" });
+      expect(calls().filter((c) => c.startsWith("DELETE"))).toEqual(["DELETE /instance/logout/creava"]);
+      expect((await call({ action: "status" })).body).toMatchObject({ channel: novoCanal(), previous: false });
+      expect((await call({ action: "switch-back" })).status).toBe(409);
+    });
+
+    it("renovar o QR Code nunca abre outra conexão", async () => {
+      await call({ action: "switch" });
+      await call({ action: "switch", renew: true });
+      expect(connects()).toHaveLength(2);
+
+      states[novoCanal()] = "close";
+      expect((await call({ action: "switch", renew: true })).body.qr).toBeNull();
+      expect(connects()).toHaveLength(2);
+      states.creava = "close";
+      expect((await call({ action: "connect", renew: true })).body.qr).toBeNull();
+      expect(connects()).toHaveLength(2);
+    });
+
+    it("cancelar apaga só a conexão nova", async () => {
+      await call({ action: "switch" });
+      await call({ action: "switch-cancel" });
+      expect(calls().filter((c) => c.startsWith("DELETE"))).toEqual([`DELETE /instance/delete/${novoCanal()}`]);
+      expect((await call({ action: "status" })).body).toMatchObject({ channel: "creava", pending: false });
+    });
   });
 
   const ago = (minutes: number) => Math.floor(Date.now() / 1000) - minutes * 60;

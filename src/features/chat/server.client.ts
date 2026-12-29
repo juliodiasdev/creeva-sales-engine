@@ -33,11 +33,27 @@ export interface ServerStatus {
   secured: boolean;
   /** A agenda do WhatsApp já foi trazida uma vez. */
   synced: boolean;
+  /** Há um número novo esperando a leitura do QR Code. */
+  pending?: boolean;
+  /** O número de antes da troca ainda está conectado. */
+  previous?: boolean;
+  /** Conexão em uso: muda quando o número novo entra. */
+  channel?: string;
+  /** Número conectado, só dígitos. */
+  number?: string | null;
   error?: string;
 }
 
 export const serverStatus = () => call<ServerStatus>({ action: "status" });
-export const connectWhatsApp = () => call<{ qr: string | null; pairingCode: string | null }>({ action: "connect" });
+type Qr = { qr: string | null; pairingCode: string | null };
+
+export const connectWhatsApp = (renew: boolean) => call<Qr>({ action: "connect", renew });
+/** Conecta outro número. O atual continua até o novo ler o código. */
+export const switchNumber = (renew: boolean) => call<Qr>({ action: "switch", renew });
+/** Volta para o número de antes da troca. Os dois continuam conectados. */
+export const switchBack = () => call({ action: "switch-back" });
+export const disconnectPrevious = () => call({ action: "previous-logout" });
+export const cancelSwitch = () => call({ action: "switch-cancel" });
 export const repairWebhook = () => call({ action: "repair" });
 export const disconnectWhatsApp = () => call({ action: "logout" });
 export const sendMessage = (contactId: number, text: string) => call({ action: "send", contactId, text });

@@ -207,6 +207,19 @@ async function sendText(cfg, to, text2, options = {}, fetchImpl) {
   return { id: data?.key?.id ?? data?.id ?? null };
 }
 
+// src/features/chat/channel.ts
+var CURRENT = "wa_channel";
+var NEXT = "wa_channel_next";
+var PREVIOUS = "wa_channel_previous";
+var DEFAULT_CHANNEL = "creava";
+async function loadChannels(fallback = DEFAULT_CHANNEL) {
+  const rows = unwrap(
+    await getSupabase().from("settings").select("key,value").in("key", [CURRENT, NEXT, PREVIOUS])
+  );
+  const get = (key) => rows.find((r) => r.key === key)?.value;
+  return { current: get(CURRENT) || fallback || DEFAULT_CHANNEL, next: get(NEXT) || null, previous: get(PREVIOUS) || null };
+}
+
 // src/features/chat/chat.types.ts
 var MESSAGE_COLUMNS = "id,contact_id,wamid,direction,author,body,media,status,seen,sent_at,created_at";
 
@@ -222,13 +235,13 @@ function contactKey(waNumber) {
 async function findContact(id) {
   return unwrap(await getSupabase().from("chat_contacts").select("*").eq("id", id).maybeSingle());
 }
-async function ensureContact(waNumber, name = null) {
+async function ensureContact(waNumber, name = null, channel = DEFAULT_CHANNEL) {
   const phone = contactKey(waNumber);
   const db = getSupabase();
   unwrap(
-    await db.from("chat_contacts").upsert({ phone, wa_number: waNumber, name }, { onConflict: "phone", ignoreDuplicates: true })
+    await db.from("chat_contacts").upsert({ channel, phone, wa_number: waNumber, name }, { onConflict: "channel,phone", ignoreDuplicates: true })
   );
-  const contact = unwrap(await db.from("chat_contacts").select("*").eq("phone", phone).single());
+  const contact = unwrap(await db.from("chat_contacts").select("*").eq("channel", channel).eq("phone", phone).single());
   const changes = {
     ...name && contact.name !== name ? { name } : {},
     ...contact.wa_number !== waNumber ? { wa_number: waNumber } : {}
@@ -584,7 +597,7 @@ async function deliver(contact, text2, author, delayMs, send) {
   const message = await insertMessage({ contactId: contact.id, direction: "OUT", author, body: text2, status: "sending" });
   let sent;
   try {
-    sent = await send(contact.wa_number, text2, delayMs);
+    sent = await send(contact.wa_number, text2, delayMs, contact.channel);
   } catch (err) {
     await markFailed(message.id).catch(() => void 0);
     throw err;
@@ -824,7 +837,7 @@ function messagesOf(data) {
 }
 function parseEvolutionPayload(payload, options = {}) {
   if (!payload || typeof payload !== "object") return [];
-  if (options.instance && payload.instance && String(payload.instance) !== options.instance) return [];
+  if (options.instances && payload.instance && !options.instances.includes(String(payload.instance))) return [];
   const name = eventName(payload);
   const events = [];
   if (name === "messages.upsert" || name === "send.message") {
@@ -897,13 +910,21 @@ async function handleWebhookRequest(req, env, runtime) {
   } catch {
     return text("bad json", 400);
   }
-  const events = parseEvolutionPayload(payload, { instance: env.instance || void 0 });
+  let channel;
+  let events;
+  try {
+    const { current, next } = await loadChannels(env.instance);
+    events = parseEvolutionPayload(payload, { instances: next ? [current, next] : [current] });
+    channel = String(payload?.instance ?? current);
+  } catch {
+    return text("storage error", 500);
+  }
   const inbound = [];
   const phone = [];
   try {
     for (const e of events) {
       if (e.kind !== "IN" && e.kind !== "OUT_HUMAN" || !e.phone || !e.body) continue;
-      const contact = await ensureContact(e.phone, e.name);
+      const contact = await ensureContact(e.phone, e.name, channel);
       if (e.kind === "OUT_HUMAN") {
         phone.push([contact, e]);
         continue;
@@ -935,19 +956,19 @@ async function handleWebhookRequest(req, env, runtime) {
 }
 
 // scripts/functions/evolution-webhook.entry.ts
-var config = () => ({
+var config = (instance) => ({
   baseUrl: Deno.env.get("EVOLUTION_API_URL") ?? "",
   apiKey: Deno.env.get("EVOLUTION_API_KEY") ?? "",
-  instance: Deno.env.get("EVOLUTION_INSTANCE") ?? ""
+  instance
 });
 Deno.serve(
   (req) => handleWebhookRequest(
     req,
-    { secret: Deno.env.get("EVOLUTION_WEBHOOK_SECRET") ?? "", instance: config().instance },
+    { secret: Deno.env.get("EVOLUTION_WEBHOOK_SECRET") ?? "", instance: Deno.env.get("EVOLUTION_INSTANCE") ?? "" },
     {
       deps: {
         claude: claudeClient(),
-        send: (to, text2, delayMs) => sendText(config(), to, text2, { delayMs }),
+        send: (to, text2, delayMs, channel) => sendText(config(channel), to, text2, { delayMs }),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         now: () => /* @__PURE__ */ new Date(),
         debounceMs: 6e3

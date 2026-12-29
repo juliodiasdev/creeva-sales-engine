@@ -35,7 +35,7 @@ const CONTEXT = 30;
 export interface BotDeps {
   claude: ClaudeJson;
   /** Envia pelo WhatsApp. */
-  send: (waNumber: string, text: string, delayMs: number) => Promise<{ id: string | null }>;
+  send: (waNumber: string, text: string, delayMs: number, channel: string) => Promise<{ id: string | null }>;
   sleep: (ms: number) => Promise<void>;
   now: () => Date;
   /** Espera antes de responder: junta mensagens seguidas numa resposta só. */
@@ -123,7 +123,7 @@ export async function deliver(
   let sent: { id: string | null };
 
   try {
-    sent = await send(contact.wa_number, text, delayMs);
+    sent = await send(contact.wa_number, text, delayMs, contact.channel);
   } catch (err) {
     await markFailed(message.id).catch(() => undefined);
     throw err;

@@ -3,6 +3,7 @@ import type { ClaudeJson, ClaudeTurn } from "../features/ai/anthropic.client";
 import { deliver, takeOver, writeAnswer } from "../features/bot/bot.service";
 import type { Agent } from "../features/bot/agents";
 import { MAX_INSTRUCTIONS, MODELS, loadBotSettings } from "../features/bot/bot.settings";
+import { activateChannel, clearNextChannel, clearPreviousChannel, loadChannels, newChannelName, setNextChannel } from "../features/chat/channel";
 import { ensureContact, findContact } from "../features/chat/chat.repository";
 import { parseTypedPhone } from "../features/chat/phone";
 import { loadHistory, syncWhatsApp, wasSynced } from "../features/chat/sync";
@@ -11,8 +12,10 @@ import {
   checkNumbers,
   connectInstance,
   createInstance,
+  deleteInstance,
   downloadMedia,
   getConnectionState,
+  getOwnerNumber,
   logoutInstance,
   sendText,
   setWebhook,
@@ -76,8 +79,30 @@ async function renewWebhook(cfg: EvolutionConfig, url: string, fetchImpl: typeof
   await writeSecret("evolution_webhook_secret", secret);
 }
 
+/**
+ * QR Code da conexão. Na Evolution, pedir /instance/connect com a conexão fechada abre um socket
+ * novo; repetir isso durante a leitura do código cria sockets que se derrubam. Por isso só o
+ * primeiro pedido abre: a renovação lê o código do socket que já está esperando.
+ */
+async function readQr(cfg: EvolutionConfig, renew: boolean, fetchImpl: typeof fetch) {
+  if (renew && (await getConnectionState(cfg, fetchImpl)) !== "connecting") return { qr: null, pairingCode: null };
+
+  return connectInstance(cfg, fetchImpl);
+}
+
+/** O número novo leu o QR Code: ele passa a valer. O de antes segue conectado, para dar para voltar. */
+async function finishSwitch(cfg: EvolutionConfig, next: string, previous: string | null, fetchImpl: typeof fetch): Promise<EvolutionConfig> {
+  await activateChannel(next, cfg.instance);
+  // Só um anterior por vez: o que sobrou de uma troca mais velha sai.
+  if (previous && previous !== next) await logoutInstance({ ...cfg, instance: previous }, fetchImpl).catch(() => undefined);
+
+  return { ...cfg, instance: next };
+}
+
 interface Body {
   action?: string;
+  /** Renovar o QR Code que já está na tela. */
+  renew?: boolean;
   contactId?: number;
   messageId?: number;
   phone?: string;
@@ -105,7 +130,7 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
     return refuse("Pedido inválido.");
   }
 
-  const cfg: EvolutionConfig = { baseUrl: env.apiUrl, apiKey: env.apiKey, instance: env.instance };
+  let cfg: EvolutionConfig = { baseUrl: env.apiUrl, apiKey: env.apiKey, instance: env.instance };
   const webhookUrl = `${env.supabaseUrl}/functions/v1/evolution-webhook`;
 
   try {
@@ -157,16 +182,32 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
       return refuse("O servidor do WhatsApp ainda não foi configurado (segredos da função).", 503);
     }
 
+    const { current, next, previous } = await loadChannels(env.instance);
+
+    cfg = { ...cfg, instance: current };
+
     switch (body.action) {
       case "status": {
+        let pending = next !== null;
+        let before = previous;
+
+        if (next && (await getConnectionState({ ...cfg, instance: next }, fetchImpl).catch(() => null)) === "open") {
+          cfg = await finishSwitch(cfg, next, previous, fetchImpl);
+          pending = false;
+          before = current;
+        }
+
         const [secret, synced] = await Promise.all([readSecret("evolution_webhook_secret"), wasSynced()]);
         const secured = secret !== null;
 
         // Falha de rede ou de chave vira texto, não erro da função.
         try {
-          return json({ ok: true, secured, synced, state: await getConnectionState(cfg, fetchImpl) });
+          const state = await getConnectionState(cfg, fetchImpl);
+          const number = state === "open" ? await getOwnerNumber(cfg, fetchImpl).catch(() => null) : null;
+
+          return json({ ok: true, secured, synced, pending, previous: before !== null, channel: cfg.instance, number, state });
         } catch (err) {
-          return json({ ok: true, secured, synced, state: null, error: errorMessage(err) });
+          return json({ ok: true, secured, synced, pending, previous: before !== null, channel: cfg.instance, number: null, state: null, error: errorMessage(err) });
         }
       }
 
@@ -181,7 +222,74 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
           await renewWebhook(cfg, webhookUrl, fetchImpl);
         }
 
-        return json({ ok: true, ...(await connectInstance(cfg, fetchImpl)) });
+        return json({ ok: true, ...(await readQr(cfg, body.renew === true, fetchImpl)) });
+      }
+
+      // Outro número: conexão nova ao lado da atual, que continua valendo até a nova entrar (veja "status").
+      case "switch": {
+        const target = { ...cfg, instance: next ?? newChannelName(current) };
+
+        if ((await getConnectionState(target, fetchImpl).catch(() => null)) === null) {
+          let secret = await readSecret("evolution_webhook_secret");
+
+          // O segredo é o mesmo para as duas: um novo faria o número atual parar de receber.
+          if (secret === null) {
+            await renewWebhook(cfg, webhookUrl, fetchImpl);
+            secret = await readSecret("evolution_webhook_secret");
+          }
+
+          try {
+            await createInstance(target, undefined, fetchImpl);
+          } catch (err) {
+            if (!/já existe/i.test(errorMessage(err))) throw err;
+          }
+
+          await setWebhook(target, { url: webhookUrl, secret: secret! }, fetchImpl);
+        }
+
+        if (!next) await setNextChannel(target.instance);
+
+        return json({ ok: true, ...(await readQr(target, body.renew === true, fetchImpl)) });
+      }
+
+      case "switch-cancel": {
+        if (!next) return json({ ok: true });
+
+        const target = { ...cfg, instance: next };
+
+        // Já leu o código: a troca aconteceu, não há o que cancelar.
+        if ((await getConnectionState(target, fetchImpl).catch(() => null)) === "open") {
+          await finishSwitch(cfg, next, previous, fetchImpl);
+
+          return json({ ok: true });
+        }
+
+        await clearNextChannel();
+        await deleteInstance(target, fetchImpl).catch(() => undefined);
+
+        return json({ ok: true });
+      }
+
+      case "switch-back":
+        if (!previous) return refuse("Não há número anterior para voltar.", 409);
+        if ((await getConnectionState({ ...cfg, instance: previous }, fetchImpl)) !== "open") {
+          return refuse("O número anterior não está mais conectado. Use Conectar outro e leia o QR Code com ele.", 409);
+        }
+
+        await activateChannel(previous, current);
+
+        return json({ ok: true });
+
+      case "previous-logout": {
+        if (!previous) return json({ ok: true });
+
+        const old = { ...cfg, instance: previous };
+
+        if ((await getConnectionState(old, fetchImpl)) !== "close") await logoutInstance(old, fetchImpl);
+
+        await clearPreviousChannel();
+
+        return json({ ok: true });
       }
 
       case "repair":
@@ -214,7 +322,7 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
 
         if (!check?.exists) return refuse("Este número não tem WhatsApp.");
 
-        return json({ ok: true, contactId: (await ensureContact(check.number || phone)).id });
+        return json({ ok: true, contactId: (await ensureContact(check.number || phone, null, cfg.instance)).id });
       }
 
       case "send": {
@@ -222,6 +330,7 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
         const contact = await findContact(Number(body.contactId) || 0);
 
         if (!contact) return refuse("Contato não encontrado. Atualize o Creava para a versão nova.", 404);
+        if (contact.channel !== cfg.instance) return refuse("Esta conversa é do outro número. Atualize a lista.", 409);
         if (!text || text.length > 4000) return refuse("A mensagem deve ter de 1 a 4000 caracteres.");
         if (contact.opted_out === 1) return refuse("Esta pessoa pediu para não receber mensagens.", 403);
 

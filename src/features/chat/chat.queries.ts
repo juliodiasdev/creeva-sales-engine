@@ -1,5 +1,6 @@
 import { getSupabase, unwrap } from "../../lib/store";
 
+import { loadChannels } from "./channel";
 import { lastMessages } from "./chat.repository";
 import { MESSAGE_COLUMNS } from "./chat.types";
 import type { Contact, Message } from "./chat.types";
@@ -8,7 +9,9 @@ import type { Contact, Message } from "./chat.types";
 
 const PAGE = 1000;
 
+/** Pessoas do número em uso; as de números anteriores continuam no banco, fora da lista. */
 export async function listContacts(): Promise<Contact[]> {
+  const { current } = await loadChannels();
   const all: Contact[] = [];
 
   // O Supabase devolve no máximo 1000 linhas por vez.
@@ -17,6 +20,7 @@ export async function listContacts(): Promise<Contact[]> {
       await getSupabase()
         .from("chat_contacts")
         .select("*")
+        .eq("channel", current)
         .order("last_message_at", { ascending: false })
         .order("id", { ascending: false })
         .range(from, from + PAGE - 1),

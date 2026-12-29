@@ -4,6 +4,7 @@ import type { EvolutionConfig } from "../evolution/evolution.api";
 import { isIgnoredChat, phoneOf, readMessage } from "../evolution/evolution.webhook";
 import type { EvoEvent } from "../evolution/evolution.webhook";
 
+import { SYNCED } from "./channel";
 import type { Contact } from "./chat.types";
 import { contactKey, isHiddenNumber } from "./phone";
 
@@ -47,7 +48,7 @@ async function upsertAll(table: string, rows: object[], onConflict: string, igno
 
 type Known = Pick<Contact, "id" | "phone" | "wa_number" | "name" | "photo_url" | "chat_jid" | "last_message" | "last_message_at">;
 
-async function knownContacts(): Promise<Map<string, Known>> {
+async function knownContacts(channel: string): Promise<Map<string, Known>> {
   const known = new Map<string, Known>();
 
   for (let from = 0; ; from += 1000) {
@@ -55,6 +56,7 @@ async function knownContacts(): Promise<Map<string, Known>> {
       await getSupabase()
         .from("chat_contacts")
         .select("id,phone,wa_number,name,photo_url,chat_jid,last_message,last_message_at")
+        .eq("channel", channel)
         .order("id")
         .range(from, from + 999),
     ) as Known[];
@@ -116,13 +118,14 @@ export async function syncWhatsApp(cfg: EvolutionConfig, fetchImpl: typeof fetch
     }
   }
 
-  const known = await knownContacts();
+  const known = await knownContacts(cfg.instance);
   const plain: object[] = [];
   const withPreview: object[] = [];
 
   for (const [phone, f] of found) {
     const old = known.get(phone);
     const row = {
+      channel: cfg.instance,
       phone,
       wa_number: old?.wa_number ?? f.waNumber,
       name: f.name ?? old?.name ?? null,
@@ -142,22 +145,22 @@ export async function syncWhatsApp(cfg: EvolutionConfig, fetchImpl: typeof fetch
     }
   }
 
-  await upsertAll("chat_contacts", plain, "phone");
-  await upsertAll("chat_contacts", withPreview, "phone");
+  await upsertAll("chat_contacts", plain, "channel,phone");
+  await upsertAll("chat_contacts", withPreview, "channel,phone");
 
-  const ids = await knownContacts();
+  const ids = await knownContacts(cfg.instance);
   const messages = [...found].flatMap(([phone, f]) => (f.last && ids.has(phone) ? [messageRow(ids.get(phone)!.id, f.last)] : []));
 
   await upsertAll("chat_messages", messages, "wamid", true);
   unwrap(
-    await getSupabase().from("settings").upsert({ key: "contacts_synced_at", value: now.toISOString(), updated_at: now.toISOString() }, { onConflict: "key" }),
+    await getSupabase().from("settings").upsert({ key: SYNCED, value: now.toISOString(), updated_at: now.toISOString() }, { onConflict: "key" }),
   );
 
   return { contacts: found.size, chats };
 }
 
 export async function wasSynced(): Promise<boolean> {
-  return unwrap(await getSupabase().from("settings").select("value").eq("key", "contacts_synced_at").maybeSingle()) !== null;
+  return unwrap(await getSupabase().from("settings").select("value").eq("key", SYNCED).maybeSingle()) !== null;
 }
 
 /** Mensagens antigas de uma pessoa, trazidas quando você abre a conversa. */
