@@ -1,34 +1,29 @@
-# Tauri + React + Typescript
+# Creava
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+Chatbot de WhatsApp com caixa de entrada: conversas e contatos em um aplicativo de computador (Mac e Windows) e um bot que responde sozinho com as instruções da empresa, usando o Claude.
 
-## Recommended IDE Setup
+- **App**: Tauri 2 + React. Só pede e-mail e senha.
+- **Servidor**: Supabase (banco, login e duas Edge Functions). As chaves ficam nele, nunca no app.
+- **WhatsApp**: Evolution API na VPS, instância `creava` ([docs/evolution-setup.md](docs/evolution-setup.md)).
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## Instalar
 
----
+Baixe a versão mais nova em **Releases**: `.dmg` no Mac, `.exe` no Windows. Os dois sistemas pedem uma liberação na primeira abertura, porque o app não tem assinatura paga.
 
-# Creava Digital - Agência
+## Desenvolver
 
-Aplicativo desktop de prospecção comercial (Tauri 2 + React + Supabase), com login único e dados compartilhados na nuvem.
-
-## Instalar (usuários)
-
-Baixe o instalador `.exe` mais recente em **Releases** e execute-o. O Windows pode exibir o aviso do SmartScreen: clique em **Mais informações → Executar assim mesmo**.
-
-Todos os computadores que entrarem com o mesmo login veem os mesmos dados. Configuração do banco: [docs/SETUP-SUPABASE.md](docs/SETUP-SUPABASE.md).
-
-## Desenvolvimento
-
-```powershell
+```sh
 npm install
-npm run tauri dev   # app desktop
-npm test            # testes
-npm run build       # checagem de tipos + build web
+npm run dev               # telas, no navegador
+npm run tauri dev         # aplicativo
+npm test
+npm run build:functions   # depois de mexer em src/server, src/features/bot, chat, ai ou evolution
 ```
 
-## Publicar uma nova versão
+`supabase/functions/*/index.ts` é gerado: não edite. O caminho de uma mensagem é `src/server/evolutionWebhook.handler.ts`, depois `src/features/bot/bot.service.ts`.
 
-1. Atualize `version` em `package.json` e `src-tauri/tauri.conf.json`.
-2. `git tag v0.1.0 && git push origin v0.1.0`
-3. O GitHub Actions gera o instalador e o publica em **Releases**.
+## Publicar
+
+1. Banco: rode `supabase/schema.sql` (e, vindo da 0.x, `supabase/importar-historico.sql` uma vez).
+2. Publique `evolution-webhook` (JWT desligado) e `evolution-send` (JWT ligado).
+3. Mude a versão em `package.json`, `src-tauri/tauri.conf.json` e `src-tauri/Cargo.toml` e dispare o workflow **Release** na `main`.

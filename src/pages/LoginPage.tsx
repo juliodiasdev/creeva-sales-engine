@@ -60,23 +60,19 @@ export function LoginPage() {
   return (
     <main className="auth-screen">
       <form className="auth-card" onSubmit={handleSubmit}>
-        <img className="auth-logo" src={logo} alt="Creava" />
-
-        <div className="auth-brand">
-          <strong>CREAVA</strong>
-          <span className="eyebrow">DIGITAL · AGÊNCIA</span>
-        </div>
+        <img className="auth-logo" src={logo} alt="" />
+        <h1>{step === "login" ? "Entrar no Creava" : "Criar senha nova"}</h1>
 
         {step === "reset" ? (
           <>
-            <p className="muted">
+            <p className="hint">
               Se {email.trim()} tiver acesso, o e-mail chega em alguns minutos (veja também o
               spam). Copie o link do botão e cole aqui. Se já clicou, cole o endereço da página
               que abriu, mesmo que ela mostre erro.
             </p>
 
-            <label>
-              Link do e-mail
+            <label className="field">
+              <span>Link do e-mail</span>
               <input
                 value={link}
                 onChange={(e) => setLink(e.target.value)}
@@ -87,8 +83,8 @@ export function LoginPage() {
             </label>
           </>
         ) : (
-          <label>
-            E-mail
+          <label className="field">
+            <span>E-mail</span>
             <input
               type="email"
               autoComplete="username"
@@ -100,8 +96,8 @@ export function LoginPage() {
         )}
 
         {step !== "ask" && (
-          <label>
-            {step === "reset" ? "Senha nova" : "Senha"}
+          <label className="field">
+            <span>{step === "reset" ? "Senha nova" : "Senha"}</span>
             <input
               type="password"
               autoComplete={step === "reset" ? "new-password" : "current-password"}
@@ -112,9 +108,9 @@ export function LoginPage() {
           </label>
         )}
 
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error-text" role="alert">{error}</p>}
 
-        <button type="submit" disabled={loading}>
+        <button type="submit" className="button primary" disabled={loading}>
           {loading
             ? "Aguarde…"
             : step === "ask"
@@ -126,7 +122,7 @@ export function LoginPage() {
 
         <button
           type="button"
-          className="secondary"
+          className="button"
           disabled={loading}
           onClick={() => goTo(step === "login" ? "ask" : "login")}
         >

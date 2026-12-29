@@ -1,5 +1,5 @@
 // Entrada da função `evolution-webhook` (Deno). O código de verdade está em src/server e src/features.
-import { defaultDeps } from "../../src/features/bot/bot.service";
+import { claudeClient } from "../../src/features/ai/anthropic.client";
 import { sendText } from "../../src/features/evolution/evolution.api";
 import { handleWebhookRequest } from "../../src/server/evolutionWebhook.handler";
 
@@ -17,7 +17,13 @@ Deno.serve((req: Request) =>
     req,
     { secret: Deno.env.get("EVOLUTION_WEBHOOK_SECRET") ?? "", instance: config().instance },
     {
-      deps: defaultDeps((phone, text, delayMs) => sendText(config(), phone, text, { delayMs })),
+      deps: {
+        claude: claudeClient(),
+        send: (to, text, delayMs) => sendText(config(), to, text, { delayMs }),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        now: () => new Date(),
+        debounceMs: 6_000,
+      },
       // O bot responde DEPOIS de a Evolution receber o "ok": a função continua viva até terminar.
       background: (work) => (typeof EdgeRuntime !== "undefined" ? EdgeRuntime.waitUntil(work) : void work),
     },

@@ -22,8 +22,8 @@ export const FUNCTIONS = [
     name: "evolution-send",
     entry: "scripts/functions/evolution-send.entry.ts",
     verifyJwt: true,
-    note: "Envia mensagens e administra a Evolution API (conectar, webhook). Deixe \"Verify JWT\" LIGADO.",
-    secrets: ["EVOLUTION_API_URL", "EVOLUTION_API_KEY", "EVOLUTION_INSTANCE", "EVOLUTION_WEBHOOK_SECRET"],
+    note: "Envia mensagens, conecta o WhatsApp, baixa arquivos e testa o bot. Deixe \"Verify JWT\" LIGADO.",
+    secrets: ["EVOLUTION_API_URL", "EVOLUTION_API_KEY", "EVOLUTION_INSTANCE"],
   },
 ];
 
@@ -33,7 +33,6 @@ const serverShims = {
   setup(b) {
     const map = new Map([
       [path.join(root, "src/lib/supabase"), path.join(root, "scripts/functions/shims/supabase.ts")],
-      [path.join(root, "src/lib/http"), path.join(root, "scripts/functions/shims/http.ts")],
     ]);
 
     b.onResolve({ filter: /^\.\.?\// }, (args) => {

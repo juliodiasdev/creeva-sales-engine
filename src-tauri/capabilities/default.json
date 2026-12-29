@@ -7,21 +7,6 @@
   ],
   "permissions": [
     "core:default",
-    "opener:default",
-    {
-      "identifier": "http:default",
-      "allow": [
-        {
-          "url": "https://**"
-        },
-        {
-          "url": "http://**"
-        }
-      ]
-    },
-    "dialog:allow-save",
-    "dialog:allow-open",
-    "fs:allow-write-file",
-    "fs:allow-read-file"
+    "opener:default"
   ]
 }

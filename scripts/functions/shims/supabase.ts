@@ -16,6 +16,3 @@ export function getSupabase() {
   return client;
 }
 
-export const loadConfig = () => null;
-export const saveConfig = () => undefined;
-export const clearConfig = () => undefined;

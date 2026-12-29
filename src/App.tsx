@@ -1,355 +1,98 @@
-import {
-  useEffect,
-  useState,
-} from "react";
+import { useEffect, useState } from "react";
 
 import "./App.css";
 
-import logo from "./assets/creava-logo.png";
-
-import {
-  NAV_ITEMS,
-  Sidebar,
-} from "./components/Sidebar";
-
-import type {
-  PageId,
-} from "./components/Sidebar";
-
-
-import { TodayPage } from "./pages/TodayPage";
-import { BasePage } from "./pages/BasePage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { ListsPage } from "./pages/ListsPage";
-import { QueuePage } from "./pages/QueuePage";
-import { ConversationsPage } from "./pages/ConversationsPage";
-import { ProspectPage } from "./pages/ProspectPage";
-import { ListDetailPage } from "./pages/ListDetailPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { CompanyDetailPage } from "./pages/CompanyDetailPage";
-import { ProspectDetailPage } from "./pages/ProspectDetailPage";
-
-import { errorMessage } from "./lib/format";
-
-import { initApp } from "./lib/init";
+import { PAGES, Rail } from "./components/Rail";
+import type { PageId } from "./components/Rail";
 import { getSession, onAuthChange, signOut } from "./lib/auth";
-
-import { syncWhatsAppInbox } from "./features/whatsapp/inbox.service";
-import { GlobalSearch } from "./components/GlobalSearch";
+import { BotPage } from "./pages/BotPage";
+import { ConnectionPage } from "./pages/ConnectionPage";
+import { ContactsPage } from "./pages/ContactsPage";
+import { InboxPage } from "./pages/InboxPage";
 import { LoginPage } from "./pages/LoginPage";
+import { useChat } from "./useChat";
 
-function renderPage(
-  page: PageId,
-  navigate: (page: PageId) => void,
-  openProspect: (id: number) => void,
-  openCompany: (id: number) => void,
-  openList: (id: number) => void,
-) {
-  switch (page) {
-    case "today":
-      return <TodayPage onOpenProspect={openProspect} onOpenList={openList} onNavigate={navigate} />;
-    case "dashboard":
-      return <DashboardPage />;
-    case "prospect":
-      return <ProspectPage onOpenList={openList} />;
-    case "queue":
-      return <QueuePage onOpenCompany={openCompany} />;
-    case "conversations":
-      return <ConversationsPage onOpenCompany={openCompany} />;
-    case "lists":
-      return <ListsPage onOpenList={openList} onNewSearch={() => navigate("prospect")} />;
-    case "companies":
-      return <BasePage onOpenCompany={openCompany} />;
-    case "settings":
-      return <SettingsPage />;
-  }
-}
+function Workspace({ email }: { email: string }) {
+  const chat = useChat();
+  const [page, setPage] = useState<PageId>("inbox");
+  const [selected, setSelected] = useState<number | null>(null);
 
-function App() {
-  const [page, setPage] =
-    useState<PageId>("today");
-
-  const [prospectId, setProspectId] =
-    useState<number | null>(null);
-
-  const [companyId, setCompanyId] =
-    useState<number | null>(null);
-
-  const [listId, setListId] =
-    useState<number | null>(null);
-
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem("sidebar-collapsed") === "1";
-    } catch {
-      return false;
-    }
-  });
-
-  const [phase, setPhase] = useState<
-    "login" | "loading" | "ready" | "error"
-  >("loading");
-
-  const [userEmail, setUserEmail] = useState("");
-
-
-  function toggleSidebar() {
-    setCollapsed((value) => {
-      try {
-        localStorage.setItem("sidebar-collapsed", value ? "0" : "1");
-      } catch {
-        // armazenamento indisponível: só não persiste
-      }
-
-      return !value;
-    });
-  }
-
-  function navigate(next: PageId) {
-    setProspectId(null);
-    setCompanyId(null);
-    setListId(null);
-    setPage(next);
-  }
-
-  function openList(id: number) {
-    setProspectId(null);
-    setCompanyId(null);
-    setPage("lists");
-    setListId(id);
-  }
-
-  // Atalhos de teclado: Ctrl+1..9 navega, Ctrl+B recolhe o menu, Esc volta.
+  // Cmd/Ctrl + 1…4 troca de tela.
   useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      const target = event.target as HTMLElement | null;
-      const typing =
-        target?.tagName === "INPUT" ||
-        target?.tagName === "TEXTAREA" ||
-        target?.tagName === "SELECT";
+    function onKey(e: KeyboardEvent) {
+      const target = (e.metaKey || e.ctrlKey) && !e.altKey ? PAGES[Number(e.key) - 1] : undefined;
 
-      if (event.ctrlKey && /^[0-9]$/.test(event.key)) {
-        const item = NAV_ITEMS[(Number(event.key) + 9) % 10];
-
-        if (item) {
-          event.preventDefault();
-          navigate(item.id);
-        }
-      } else if (event.ctrlKey && event.key.toLowerCase() === "b") {
-        event.preventDefault();
-        toggleSidebar();
-      } else if (event.key === "Escape" && !typing) {
-        setProspectId(null);
-        setCompanyId(null);
+      if (target) {
+        e.preventDefault();
+        setPage(target.id);
       }
     }
 
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKey);
 
-    return () =>
-      window.removeEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const [error, setError] = useState("");
+  const connected = chat.server === undefined || chat.server.state === null ? null : chat.server.state === "open";
 
-  useEffect(() => {
-    if (phase !== "loading") return;
-
-    let cancelled = false;
-
-    async function start() {
-      try {
-        const session = await getSession();
-
-        if (cancelled) return;
-
-        if (!session) {
-          setPhase("login");
-          return;
-        }
-
-        setUserEmail(session.user.email ?? "");
-        await initApp();
-
-        if (!cancelled) setPhase("ready");
-      } catch (err) {
-        if (cancelled) return;
-
-        console.error(err);
-        setError(errorMessage(err, "Erro ao iniciar o aplicativo."));
-        setPhase("error");
-      }
-    }
-
-    void start();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [phase]);
-
-  // Respostas do WhatsApp oficial entram no histórico mesmo fora da tela de Conversas.
-  useEffect(() => {
-    if (phase !== "ready") return;
-
-    const run = () => void syncWhatsAppInbox().catch(() => undefined);
-
-    run();
-
-    const timer = setInterval(run, 60_000);
-
-    return () => clearInterval(timer);
-  }, [phase]);
-
-  // Login/logout em tempo real (inclui expiração da sessão).
-  useEffect(() => {
-    return onAuthChange((session) => {
-      setUserEmail(session?.user.email ?? "");
-      setPhase((current) =>
-        session
-          ? current === "login" ? "loading" : current
-          : "login",
-      );
-    });
-  }, []);
-
-  if (phase === "login") {
-    return <LoginPage />;
+  function open(contactId: number) {
+    setSelected(contactId);
+    setPage("inbox");
   }
-
-  if (phase === "error") {
-    return (
-      <main className="app">
-        <div>
-          <p className="error">{error}</p>
-
-          <div className="outreach-actions">
-            <button type="button" onClick={() => setPhase("loading")}>
-              Tentar novamente
-            </button>
-
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => void signOut()}
-            >
-              Sair
-            </button>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
-  if (phase !== "ready") {
-    return (
-      <main className="app">
-        <img className="loading-logo" src={logo} alt="Creava" />
-        <p>Abrindo Creava Digital - Agência...</p>
-      </main>
-    );
-  }
-
-  const current = NAV_ITEMS.find((item) => item.id === page);
-  const pageLabel = current?.label ?? "";
-  const pageDescription = current?.description ?? "";
-
-  const detail =
-    companyId !== null
-      ? "Empresa"
-      : prospectId !== null
-        ? "Prospect"
-        : listId !== null
-          ? "Lista"
-          : null;
 
   return (
-    <div className={collapsed ? "shell collapsed" : "shell"}>
-      <Sidebar
+    <div className="app">
+      <Rail
         current={page}
-        collapsed={collapsed}
-        onNavigate={navigate}
-        onToggle={toggleSidebar}
-        userEmail={userEmail}
+        unread={chat.unseen.size}
+        botOn={chat.settings?.enabled ?? false}
+        connected={connected}
+        email={email}
+        onNavigate={setPage}
         onSignOut={() => void signOut()}
       />
 
-      <div className="main">
-        <header className="topbar">
-          <div className="topbar-title">
-            <h1>{pageLabel}</h1>
-
-            {detail ? (
-              <span className="crumb">› {detail}</span>
-            ) : (
-              <span className="crumb hint-desc">{pageDescription}</span>
-            )}
-          </div>
-
-          <span className="spacer" />
-
-          <GlobalSearch
-            onOpenCompany={(id) => {
-              setProspectId(null);
-              setCompanyId(id);
-            }}
-          />
-
-          {(page !== "prospect" || listId !== null) && (
-            <button
-              type="button"
-              className="topbar-cta"
-              onClick={() => navigate("prospect")}
-            >
-              + Nova prospecção
+      <main className="stage">
+        {connected === false && page !== "connection" && (
+          <div className="notice bad">
+            <span>O WhatsApp está desconectado: nenhuma mensagem entra ou sai.</span>
+            <button type="button" className="button small" onClick={() => setPage("connection")}>
+              Conectar
             </button>
-          )}
-        </header>
+          </div>
+        )}
+        {chat.error && (
+          <div className="notice bad" role="alert">
+            <span>{chat.error}</span>
+            <button type="button" className="button small" onClick={() => void chat.refresh()}>
+              Tentar de novo
+            </button>
+          </div>
+        )}
 
-        <main className="content">
-          {companyId !== null ? (
-            <CompanyDetailPage
-              key={companyId}
-              companyId={companyId}
-              onBack={() => setCompanyId(null)}
-              onOpenProspect={(id) => {
-                setCompanyId(null);
-                setProspectId(id);
-              }}
-            />
-          ) : prospectId !== null ? (
-            <ProspectDetailPage
-              key={prospectId}
-              prospectId={prospectId}
-              onBack={() => setProspectId(null)}
-            />
-          ) : listId !== null ? (
-            <ListDetailPage
-              key={listId}
-              listId={listId}
-              onBack={() => setListId(null)}
-              onOpenCompany={setCompanyId}
-            />
-          ) : (
-            renderPage(page, navigate, setProspectId, setCompanyId, openList)
-          )}
-        </main>
-
-        <footer className="statusbar">
-          <span>
-            <span className="dot" />
-            Conectado à nuvem · dados salvos automaticamente
-          </span>
-
-          <span className="spacer" />
-
-          <span className="hint">
-            Ctrl+1–0 navegar · Ctrl+B menu · Esc voltar
-          </span>
-        </footer>
-      </div>
+        {page === "inbox" && <InboxPage chat={chat} selected={selected} onSelect={setSelected} />}
+        {page === "contacts" && <ContactsPage chat={chat} onOpen={open} />}
+        {page === "bot" && <BotPage chat={chat} onNavigate={setPage} />}
+        {page === "connection" && <ConnectionPage chat={chat} />}
+      </main>
     </div>
   );
 }
 
-export default App;
+export default function App() {
+  // undefined = conferindo a sessão; null = sem login.
+  const [email, setEmail] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    getSession().then(
+      (s) => setEmail(s ? (s.user.email ?? "") : null),
+      () => setEmail(null),
+    );
+
+    return onAuthChange((s) => setEmail(s ? (s.user.email ?? "") : null));
+  }, []);
+
+  if (email === undefined) return <div className="boot" aria-label="Abrindo o Creava" />;
+
+  return email === null ? <LoginPage /> : <Workspace email={email} />;
+}
