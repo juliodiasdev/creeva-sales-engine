@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { listAgents } from "./features/bot/agents";
+import type { Agent } from "./features/bot/agents";
 import { loadBotSettings } from "./features/bot/bot.settings";
 import type { BotSettings } from "./features/bot/bot.settings";
 import { listContacts, onChatChange, unseenCounts } from "./features/chat/chat.queries";
 import type { Contact } from "./features/chat/chat.types";
-import { repairWebhook, serverStatus } from "./features/chat/server.client";
+import { repairWebhook, serverStatus, syncContacts } from "./features/chat/server.client";
 import type { ServerStatus } from "./features/chat/server.client";
 import { errorMessage } from "./lib/format";
 
@@ -13,6 +15,10 @@ export interface ChatState {
   contacts: Contact[] | null;
   unseen: Map<number, number>;
   settings: BotSettings | null;
+  agents: Agent[];
+  /** Trazendo a agenda do WhatsApp. */
+  syncing: boolean;
+  sync: () => Promise<{ contacts: number; chats: number }>;
   /** undefined enquanto consulta. */
   server: ServerStatus | undefined;
   error: string;
@@ -27,17 +33,20 @@ export function useChat(): ChatState {
   const [contacts, setContacts] = useState<Contact[] | null>(null);
   const [unseen, setUnseen] = useState<Map<number, number>>(new Map());
   const [settings, setSettings] = useState<BotSettings | null>(null);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [syncing, setSyncing] = useState(false);
   const [server, setServer] = useState<ServerStatus | undefined>(undefined);
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
   const latest = useRef(0);
   const repaired = useRef(false);
+  const synced = useRef(false);
 
   const refresh = useCallback(async () => {
     const turn = ++latest.current;
 
     try {
-      const [c, u, s] = await Promise.all([listContacts(), unseenCounts(), loadBotSettings()]);
+      const [c, u, s, a] = await Promise.all([listContacts(), unseenCounts(), loadBotSettings(), listAgents()]);
 
       // Uma consulta mais nova já respondeu: esta ficou velha.
       if (turn !== latest.current) return;
@@ -45,12 +54,27 @@ export function useChat(): ChatState {
       setContacts(c);
       setUnseen(u);
       setSettings(s);
+      setAgents(a);
       setError("");
       setVersion((v) => v + 1);
     } catch (err) {
       if (turn === latest.current) setError(errorMessage(err, "Não foi possível atualizar as conversas."));
     }
   }, []);
+
+  const sync = useCallback(async () => {
+    setSyncing(true);
+
+    try {
+      const result = await syncContacts();
+
+      await refresh();
+
+      return result;
+    } finally {
+      setSyncing(false);
+    }
+  }, [refresh]);
 
   const refreshServer = useCallback(async () => {
     try {
@@ -64,10 +88,16 @@ export function useChat(): ChatState {
         await repairWebhook();
         setServer({ ...status, secured: true });
       }
+
+      // Primeira vez conectado: traz a agenda sozinho. Depois, só pelo botão em Contatos.
+      if (status.state === "open" && !status.synced && !synced.current) {
+        synced.current = true;
+        await sync().catch(() => undefined);
+      }
     } catch (err) {
-      setServer((s) => ({ state: null, secured: s?.secured ?? true, error: errorMessage(err, "Sem resposta do servidor.") }));
+      setServer((s) => ({ state: null, secured: s?.secured ?? true, synced: s?.synced ?? true, error: errorMessage(err, "Sem resposta do servidor.") }));
     }
-  }, []);
+  }, [sync]);
 
   useEffect(() => {
     void refresh();
@@ -82,5 +112,5 @@ export function useChat(): ChatState {
     };
   }, [refresh, refreshServer]);
 
-  return { contacts, unseen, settings, server, error, version, refresh, refreshServer };
+  return { contacts, unseen, settings, agents, syncing, sync, server, error, version, refresh, refreshServer };
 }

@@ -1,5 +1,6 @@
 import { getSupabase } from "../../lib/store";
 import type { ClaudeTurn } from "../ai/anthropic.client";
+import type { AgentDraft } from "../bot/agents";
 import type { BotAnswer } from "../bot/bot.prompt";
 import type { ConnectionState, MediaFile } from "../evolution/evolution.api";
 
@@ -30,6 +31,8 @@ export interface ServerStatus {
   state: ConnectionState | null;
   /** O recebimento já usa o segredo gerado pelo servidor. */
   secured: boolean;
+  /** A agenda do WhatsApp já foi trazida uma vez. */
+  synced: boolean;
   error?: string;
 }
 
@@ -42,5 +45,7 @@ export const startConversation = async (phone: string) => (await call<{ contactI
 export const fetchMedia = (messageId: number) => call<MediaFile>({ action: "media", messageId });
 export const hasClaudeKey = async () => (await call<{ configured: boolean }>({ action: "claude-status" })).configured;
 export const saveClaudeKey = (key: string) => call({ action: "claude-key", key });
-export const testBot = async (turns: ClaudeTurn[], instructions: string) =>
-  (await call<{ answer: BotAnswer }>({ action: "bot-test", turns, instructions })).answer;
+export const testAgent = async (turns: ClaudeTurn[], agent: AgentDraft) =>
+  (await call<{ answer: BotAnswer }>({ action: "bot-test", turns, agent })).answer;
+export const syncContacts = () => call<{ contacts: number; chats: number }>({ action: "sync" });
+export const fetchHistory = (contactId: number) => call<{ count: number }>({ action: "history", contactId });

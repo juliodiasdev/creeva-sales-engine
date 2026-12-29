@@ -145,6 +145,8 @@ input[type="search"]::-webkit-search-cancel-button { cursor: default; }
 .segmented button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
 
 .avatar { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--surface-3); color: var(--ink-2); font-size: 13.5px; font-weight: 620; flex-shrink: 0; }
+.avatar { overflow: hidden; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
 .avatar.large { width: 68px; height: 68px; font-size: 22px; }
 .count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--surface-3); font-size: 11.5px; font-weight: 620; line-height: 18px; text-align: center; }
 .count.strong { background: var(--primary); color: var(--primary-ink); }
@@ -299,7 +301,22 @@ tbody tr:hover { background: var(--surface-2); }
 .toggle + .toggle { padding-top: 14px; }
 .toggle p { color: var(--ink-2); font-size: 13px; }
 
-.bot { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 400px); }
+.studio { display: grid; grid-template-columns: 260px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.studio.with-side { grid-template-columns: 260px minmax(0, 1fr) minmax(300px, 380px); }
+@media (max-width: 1160px) {
+  .studio { grid-template-columns: 210px minmax(0, 1fr); }
+  .studio.with-side { grid-template-columns: 210px minmax(0, 1fr) 290px; }
+  .studio.with-side .pair { grid-template-columns: 1fr; }
+  .studio .bot-settings { padding: 22px 20px 40px; }
+  .flow-body[data-side="true"] { grid-template-columns: minmax(0, 1fr) 280px; }
+}
+.stack { display: flex; flex-direction: column; gap: 20px; }
+.stack > .button { align-self: flex-start; }
+.choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; max-width: 760px; margin-top: 18px; }
+.choice { display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; border-radius: 12px; border: 1px solid var(--line-strong); text-align: left; transition: background 0.15s, border-color 0.15s; }
+.choice:hover { background: var(--surface-2); border-color: var(--ink-2); }
+.choice span { color: var(--ink-2); font-size: 13px; }
+.side-empty { flex: 1; align-content: center; gap: 14px; padding: 24px; text-align: center; }
 .bot-settings { overflow-y: auto; padding: 22px 28px 40px; }
 .bot-settings > * { max-width: 680px; }
 .instructions { min-height: 220px; }
@@ -328,6 +345,39 @@ tbody tr:hover { background: var(--surface-2); }
 .typing i:nth-child(2) { animation-delay: 0.15s; }
 .typing i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes typing { 0%, 60%, 100% { opacity: 0.3; } 30% { opacity: 1; } }
+
+.flow { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.flow-head { display: flex; align-items: center; gap: 10px; min-height: 62px; padding: 10px 16px 10px 12px; border-bottom: 1px solid var(--line); }
+.flow-name { flex: 0 1 280px; border-color: transparent; font-size: 16px; font-weight: 620; }
+.flow-problem { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--wait); font-size: 13px; font-weight: 550; }
+.flow-head > .button:first-of-type { margin-left: auto; }
+.flow-on { display: flex; align-items: center; gap: 9px; margin-left: 6px; font-size: 13px; font-weight: 550; white-space: nowrap; }
+.flow-tools { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.flow-tools button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border-radius: 7px; font-size: 13px; font-weight: 550; transition: background 0.15s; }
+.flow-tools button:hover { background: var(--surface-3); }
+.flow-tools svg { color: var(--ink-2); }
+.flow-body { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; }
+.flow-body[data-side="true"] { grid-template-columns: minmax(0, 1fr) 310px; }
+.flow-canvas { position: relative; min-width: 0; }
+.flow-foot { position: absolute; right: 14px; bottom: 14px; left: 64px; display: flex; align-items: flex-end; justify-content: flex-end; gap: 16px; color: var(--ink-2); font-size: 12.5px; pointer-events: none; }
+.flow-foot > :not(span) { pointer-events: auto; }
+.flow-foot > span { align-self: center; }
+.flow-foot .confirm { padding: 12px; border-radius: 10px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 24px rgb(0 0 0 / 0.16); }
+.flow-error { position: absolute; left: 14px; top: 12px; padding: 8px 12px; border-radius: 8px; background: var(--bad-soft); }
+.flow-canvas .react-flow { --xy-background-color: var(--canvas); --xy-background-pattern-color: var(--line-strong); --xy-edge-stroke: var(--ink-2); --xy-edge-stroke-selected: var(--ink); --xy-edge-stroke-width: 1.6; font-family: inherit; }
+.flow-canvas .react-flow__node { cursor: grab; }
+.flow-canvas .react-flow__attribution { opacity: 0.6; }
+.block { width: 230px; padding: 11px 13px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 13px; text-align: left; box-shadow: var(--shadow); }
+.block[data-kind="start"] { background: var(--lime); border-color: transparent; color: #17181a; }
+.block[data-problem="true"] { border-color: var(--wait); }
+.block[data-selected="true"] { outline: 2px solid var(--focus); outline-offset: 1px; }
+.block strong { display: flex; align-items: center; gap: 7px; font-weight: 620; }
+.block p { margin-top: 4px; color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.block[data-kind="start"] p { color: #454b1f; }
+.block-port { position: relative; display: block; margin: 7px -13px 0; padding: 6px 16px 0 13px; border-top: 1px solid var(--line); font-weight: 550; text-align: right; overflow-wrap: anywhere; }
+.block .react-flow__handle { width: 12px; height: 12px; border: 2px solid var(--surface); background: var(--ink-2); }
+.block .react-flow__handle:hover { background: var(--ink); }
+.block-port .react-flow__handle { top: calc(50% + 3px); }
 
 .status-line { display: flex; align-items: center; gap: 14px; padding: 18px; border-radius: 12px; background: var(--surface-2); }
 .status-line > div { flex: 1; }

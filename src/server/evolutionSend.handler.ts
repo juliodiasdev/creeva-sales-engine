@@ -1,9 +1,11 @@
 import { describeAnthropicError, loadClaudeKey } from "../features/ai/anthropic.client";
 import type { ClaudeJson, ClaudeTurn } from "../features/ai/anthropic.client";
 import { deliver, takeOver, writeAnswer } from "../features/bot/bot.service";
-import { MAX_INSTRUCTIONS, loadBotSettings } from "../features/bot/bot.settings";
+import type { Agent } from "../features/bot/agents";
+import { MAX_INSTRUCTIONS, MODELS, loadBotSettings } from "../features/bot/bot.settings";
 import { ensureContact, findContact } from "../features/chat/chat.repository";
 import { parseTypedPhone } from "../features/chat/phone";
+import { loadHistory, syncWhatsApp, wasSynced } from "../features/chat/sync";
 import {
   EvolutionError,
   checkNumbers,
@@ -82,7 +84,7 @@ interface Body {
   text?: string;
   key?: string;
   turns?: ClaudeTurn[];
-  instructions?: string;
+  agent?: Partial<Agent>;
 }
 
 export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDeps): Promise<Response> {
@@ -135,12 +137,18 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
 
         if (turns[turns.length - 1]?.role !== "user") return refuse("Escreva uma mensagem para testar.");
 
-        const settings = await loadBotSettings();
-        const instructions = typeof body.instructions === "string" ? body.instructions.slice(0, MAX_INSTRUCTIONS) : settings.instructions;
+        // O agente vem da tela, mesmo sem salvar.
+        const agent = {
+          name: String(body.agent?.name ?? "").slice(0, 60) || "Assistente virtual",
+          tone: String(body.agent?.tone ?? "").slice(0, 2000),
+          instructions: String(body.agent?.instructions ?? "").slice(0, MAX_INSTRUCTIONS),
+          model: MODELS.find((m) => m.id === body.agent?.model)?.id ?? MODELS[0].id,
+        };
+        const { company } = await loadBotSettings();
 
         return json({
           ok: true,
-          answer: await writeAnswer(turns, { ...settings, instructions }, null, { claude: deps.claude, now: () => new Date() }),
+          answer: await writeAnswer(turns, agent, company, null, { claude: deps.claude, now: () => new Date() }),
         });
       }
     }
@@ -151,13 +159,14 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
 
     switch (body.action) {
       case "status": {
-        const secured = (await readSecret("evolution_webhook_secret")) !== null;
+        const [secret, synced] = await Promise.all([readSecret("evolution_webhook_secret"), wasSynced()]);
+        const secured = secret !== null;
 
         // Falha de rede ou de chave vira texto, não erro da função.
         try {
-          return json({ ok: true, secured, state: await getConnectionState(cfg, fetchImpl) });
+          return json({ ok: true, secured, synced, state: await getConnectionState(cfg, fetchImpl) });
         } catch (err) {
-          return json({ ok: true, secured, state: null, error: errorMessage(err) });
+          return json({ ok: true, secured, synced, state: null, error: errorMessage(err) });
         }
       }
 
@@ -179,6 +188,17 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
         await renewWebhook(cfg, webhookUrl, fetchImpl);
 
         return json({ ok: true });
+
+      case "sync":
+        return json({ ok: true, ...(await syncWhatsApp(cfg, fetchImpl)) });
+
+      case "history": {
+        const contact = await findContact(Number(body.contactId) || 0);
+
+        if (!contact) return refuse("Contato não encontrado.", 404);
+
+        return json({ ok: true, count: await loadHistory(contact, cfg, fetchImpl) });
+      }
 
       case "logout":
         await logoutInstance(cfg, fetchImpl);

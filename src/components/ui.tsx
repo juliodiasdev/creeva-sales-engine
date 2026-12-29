@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
+import { RotateCcw, SendHorizontal } from "lucide-react";
+
+import { RichText } from "../features/chat/RichText";
 import { initials } from "../features/chat/display";
 
-export function Avatar({ name, large }: { name: string; large?: boolean }) {
+export function Avatar({ name, photo, large }: { name: string; photo?: string | null; large?: boolean }) {
   const letters = initials(name);
+  // O endereço da foto vence depois de um tempo: aí voltam as iniciais.
+  const [broken, setBroken] = useState<string | null>(null);
 
   return (
     <span className={large ? "avatar large" : "avatar"} aria-hidden="true">
-      {letters || "#"}
+      {photo && photo !== broken ? <img src={photo} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(photo)} /> : letters || "#"}
     </span>
   );
 }
@@ -65,6 +70,68 @@ export function ConfirmButton({ children, question, confirmLabel, disabled, onCo
         </button>
       </div>
     </div>
+  );
+}
+
+/** Conversa de teste (agentes e fluxos). Nada daqui vai para o WhatsApp. */
+export interface TestLine {
+  role: "user" | "assistant";
+  content: string;
+  note?: string;
+}
+
+export function TestChat({ title, hint, empty, lines, busy, error, ready, onSend, onReset }: { title: string; hint: string; empty: string; lines: TestLine[]; busy?: boolean; error?: string; ready: boolean; onSend: (text: string) => void; onReset: () => void }) {
+  const [text, setText] = useState("");
+  const end = useRef<HTMLDivElement>(null);
+
+  useEffect(() => void end.current?.scrollIntoView({ block: "nearest" }), [lines, busy]);
+
+  return (
+    <aside className="playground" aria-label={title}>
+      <header>
+        <div>
+          <h2>{title}</h2>
+          <p>{hint}</p>
+        </div>
+        {lines.length > 0 && (
+          <button type="button" className="icon-button" title="Recomeçar" aria-label="Recomeçar a conversa" onClick={onReset}>
+            <RotateCcw size={17} strokeWidth={1.75} />
+          </button>
+        )}
+      </header>
+
+      <div className="messages" role="log" aria-label="Conversa de teste">
+        <div className="messages-inner">
+          {lines.length === 0 && <p className="empty-list">{empty}</p>}
+          {lines.map((l, i) => (
+            <div key={i} className="message-row" data-direction={l.role === "user" ? "IN" : "OUT"}>
+              {l.content && <div className="bubble" data-author={l.role === "user" ? "CONTACT" : "BOT"}><RichText text={l.content} /></div>}
+              {l.note && <span className="handoff-note">{l.note}</span>}
+            </div>
+          ))}
+          {busy && <div className="message-row" data-direction="OUT"><div className="bubble typing" aria-label="Escrevendo"><i /><i /><i /></div></div>}
+          <div ref={end} />
+        </div>
+      </div>
+
+      <form
+        className="composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!ready || busy || !text.trim()) return;
+          onSend(text.trim());
+          setText("");
+        }}
+      >
+        <ErrorText>{error ?? ""}</ErrorText>
+        <div className="composer-box">
+          <input value={text} disabled={!ready} maxLength={2000} aria-label="Mensagem de teste" placeholder="Escreva uma mensagem" onChange={(e) => setText(e.target.value)} />
+          <button type="submit" className="send" aria-label="Enviar" disabled={!ready || busy || !text.trim()}>
+            <SendHorizontal size={19} strokeWidth={2} />
+          </button>
+        </div>
+      </form>
+    </aside>
   );
 }
 

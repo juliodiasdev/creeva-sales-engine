@@ -4,6 +4,7 @@ import { MessageSquarePlus, Search } from "lucide-react";
 import { Avatar, NewConversation } from "../components/ui";
 import { ContactDetails } from "../features/chat/ContactDetails";
 import { Thread } from "../features/chat/Thread";
+import { agentFor } from "../features/bot/agents";
 import { botStateFor } from "../features/bot/bot.settings";
 import { searchMessages } from "../features/chat/chat.queries";
 import type { Contact } from "../features/chat/chat.types";
@@ -57,11 +58,13 @@ export function InboxPage({ chat, selected, onSelect }: { chat: ChatState; selec
     };
   }, [text]);
 
-  const contacts = chat.contacts ?? [];
-  const waiting = useMemo(() => contacts.filter((c) => isWaiting(c, chat)).length, [contacts, chat.settings]);
+  const everyone = chat.contacts ?? [];
+  // A agenda inteira fica em Contatos; aqui, só quem tem conversa (a busca acha todo mundo).
+  const contacts = everyone.filter((c) => c.last_message !== null || c.id === selected);
+  const waiting = useMemo(() => contacts.filter((c) => isWaiting(c, chat)).length, [chat.contacts, chat.settings]);
   const digits = text.replace(/\D/g, "");
 
-  const visible = contacts.filter((c) => {
+  const visible = (text ? everyone : contacts).filter((c) => {
     if (!text) {
       // A conversa aberta não some da lista só porque você acabou de ler ou responder.
       if (c.id === selected) return true;
@@ -113,7 +116,7 @@ export function InboxPage({ chat, selected, onSelect }: { chat: ChatState; selec
           {chat.contacts === null && !chat.error && [0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="skeleton-row" />)}
 
           {chat.contacts !== null && visible.length === 0 && (
-            <p className="empty-list">{text ? "Nenhuma conversa encontrada." : EMPTY[filter]}</p>
+            <p className="empty-list">{text ? "Nenhuma conversa encontrada." : chat.syncing ? "Trazendo as conversas do seu WhatsApp…" : EMPTY[filter]}</p>
           )}
 
           {visible.map((c) => {
@@ -122,11 +125,11 @@ export function InboxPage({ chat, selected, onSelect }: { chat: ChatState; selec
 
             return (
               <button key={c.id} type="button" className="conversation" aria-current={c.id === selected} data-unread={unread > 0} onClick={() => onSelect(c.id)}>
-                <Avatar name={name} />
+                <Avatar name={name} photo={c.photo_url} />
                 <span className="conversation-name">{name}</span>
-                <time>{listTime(c.last_message_at)}</time>
+                <time>{c.last_message !== null && listTime(c.last_message_at)}</time>
                 <span className="conversation-preview">
-                  {hits.get(c.id) ?? `${c.last_direction === "OUT" ? "Você: " : ""}${c.last_message ?? "Conversa nova"}`}
+                  {hits.get(c.id) ?? `${c.last_direction === "OUT" ? "Você: " : ""}${c.last_message ?? "Toque para conversar"}`}
                 </span>
                 {unread > 0 ? <span className="count strong">{unread}</span> : isWaiting(c, chat) ? <span className="waiting" title="Esperando você" /> : null}
               </button>
@@ -141,6 +144,8 @@ export function InboxPage({ chat, selected, onSelect }: { chat: ChatState; selec
             key={current.id}
             contact={current}
             settings={chat.settings}
+            agentName={agentFor(current, chat.agents, chat.settings).name}
+            connected={chat.server?.state === "open"}
             version={chat.version}
             detailsOpen={details}
             onToggleDetails={() => setDetails((v) => !v)}
@@ -151,6 +156,7 @@ export function InboxPage({ chat, selected, onSelect }: { chat: ChatState; selec
               key={`d${current.id}`}
               contact={current}
               settings={chat.settings}
+              agents={chat.agents}
               onChanged={chat.refresh}
               onClose={() => setDetails(false)}
               onDeleted={() => onSelect(null)}

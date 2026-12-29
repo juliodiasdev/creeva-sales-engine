@@ -1,14 +1,16 @@
-import { Bot, LogOut, MessagesSquare, Smartphone, UsersRound } from "lucide-react";
+import { Bot, LogOut, MessagesSquare, SlidersHorizontal, Smartphone, UsersRound, Workflow } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import logo from "../assets/creava-logo.png";
 
-export type PageId = "inbox" | "contacts" | "bot" | "connection";
+export type PageId = "inbox" | "contacts" | "agents" | "flows" | "bot" | "connection";
 
 export const PAGES: { id: PageId; label: string; icon: LucideIcon }[] = [
   { id: "inbox", label: "Conversas", icon: MessagesSquare },
   { id: "contacts", label: "Contatos", icon: UsersRound },
-  { id: "bot", label: "Bot", icon: Bot },
+  { id: "agents", label: "Agentes", icon: Bot },
+  { id: "flows", label: "Fluxos", icon: Workflow },
+  { id: "bot", label: "Bot", icon: SlidersHorizontal },
   { id: "connection", label: "Conexão", icon: Smartphone },
 ];
 
