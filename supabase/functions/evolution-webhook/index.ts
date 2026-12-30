@@ -173,6 +173,13 @@ function must(res) {
   throw new EvolutionError(describeEvolutionError(res.status, res.data), res.status, code);
 }
 var enc = encodeURIComponent;
+async function getOwnerNumber(cfg, fetchImpl) {
+  const data = must(
+    await evoRequest(cfg, "GET", `/instance/fetchInstances?instanceName=${enc(cfg.instance)}`, void 0, fetchImpl)
+  );
+  const jid = (Array.isArray(data) ? data[0] : data)?.ownerJid;
+  return typeof jid === "string" ? digits(jid.split("@")[0].split(":")[0]) || null : null;
+}
 var typingDelayMs = (text2) => Math.min(7e3, Math.max(1500, Math.round(text2.length * 35)));
 async function sendText(cfg, to, text2, options = {}, fetchImpl) {
   const number = to.endsWith("@lid") ? to : digits(to);
@@ -208,16 +215,29 @@ async function sendText(cfg, to, text2, options = {}, fetchImpl) {
 }
 
 // src/features/chat/channel.ts
-var CURRENT = "wa_channel";
+var CHANNEL = "wa_channel";
+var INSTANCE = "wa_instance";
 var NEXT = "wa_channel_next";
 var PREVIOUS = "wa_channel_previous";
+var OWNER = "wa_owner:";
 var DEFAULT_CHANNEL = "creava";
 async function loadChannels(fallback = DEFAULT_CHANNEL) {
   const rows = unwrap(
-    await getSupabase().from("settings").select("key,value").in("key", [CURRENT, NEXT, PREVIOUS])
+    await getSupabase().from("settings").select("key,value").in("key", [CHANNEL, INSTANCE, NEXT, PREVIOUS])
   );
-  const get = (key) => rows.find((r) => r.key === key)?.value;
-  return { current: get(CURRENT) || fallback || DEFAULT_CHANNEL, next: get(NEXT) || null, previous: get(PREVIOUS) || null };
+  const get = (key) => rows.find((r) => r.key === key)?.value || null;
+  const channel = get(CHANNEL) ?? (fallback || DEFAULT_CHANNEL);
+  return { channel, current: get(INSTANCE) ?? channel, next: get(NEXT), previous: get(PREVIOUS) };
+}
+var save = async (key, value) => unwrap(
+  await getSupabase().from("settings").upsert({ key, value, updated_at: (/* @__PURE__ */ new Date()).toISOString() }, { onConflict: "key" })
+);
+var setOwner = (instance, number) => save(OWNER + instance, number);
+async function channelOf(instance) {
+  const row = unwrap(
+    await getSupabase().from("settings").select("value").eq("key", OWNER + instance).maybeSingle()
+  );
+  return row?.value || null;
 }
 
 // src/features/chat/chat.types.ts
@@ -271,7 +291,7 @@ async function insertMessage(m) {
         seen: m.direction === "OUT" ? 1 : 0,
         sent_at: sentAt
       },
-      { onConflict: "wamid", ignoreDuplicates: true }
+      { onConflict: "contact_id,wamid", ignoreDuplicates: true }
     ).select(MESSAGE_COLUMNS)
   );
   if (!rows[0]) return null;
@@ -302,8 +322,8 @@ var BEFORE = {
 };
 async function applyStatus(wamid, status) {
   const db = getSupabase();
-  const found = unwrap(await db.from("chat_messages").select("id").eq("wamid", wamid).maybeSingle());
-  if (!found) return false;
+  const found = unwrap(await db.from("chat_messages").select("id").eq("wamid", wamid).limit(1));
+  if (found.length === 0) return false;
   unwrap(
     await db.from("chat_messages").update({ status }).eq("wamid", wamid).eq("direction", "OUT").in("status", BEFORE[status] ?? [])
   );
@@ -597,7 +617,7 @@ async function deliver(contact, text2, author, delayMs, send) {
   const message = await insertMessage({ contactId: contact.id, direction: "OUT", author, body: text2, status: "sending" });
   let sent;
   try {
-    sent = await send(contact.wa_number, text2, delayMs, contact.channel);
+    sent = await send(contact.wa_number, text2, delayMs);
   } catch (err) {
     await markFailed(message.id).catch(() => void 0);
     throw err;
@@ -911,11 +931,20 @@ async function handleWebhookRequest(req, env, runtime) {
     return text("bad json", 400);
   }
   let channel;
+  let deps;
   let events;
   try {
-    const { current, next } = await loadChannels(env.instance);
-    events = parseEvolutionPayload(payload, { instances: next ? [current, next] : [current] });
-    channel = String(payload?.instance ?? current);
+    const inUse = await loadChannels(env.instance);
+    const instance = String(payload?.instance ?? inUse.current);
+    events = parseEvolutionPayload(payload, { instances: inUse.next ? [inUse.current, inUse.next] : [inUse.current] });
+    channel = inUse.channel;
+    if (events.length > 0 && instance === inUse.next) {
+      const number = await channelOf(instance) ?? await runtime.owner(instance);
+      if (!number) return text("number not known yet", 503);
+      await setOwner(instance, number);
+      channel = number;
+    }
+    deps = { ...runtime.deps, send: (to, body, delayMs) => runtime.deps.send(to, body, delayMs, instance) };
   } catch {
     return text("storage error", 500);
   }
@@ -945,9 +974,9 @@ async function handleWebhookRequest(req, env, runtime) {
   } catch {
     return text("storage error", 500);
   }
-  for (const [contact, message] of inbound) background(runtime, handleInbound(contact.id, message, runtime.deps));
+  for (const [contact, message] of inbound) background(runtime, handleInbound(contact.id, message, deps));
   for (const [contact, e] of phone) {
-    background(runtime, handlePhoneMessage(contact, { wamid: e.wamid, body: e.body, media: e.media, raw: e.raw, sentAt: e.eventAt }, runtime.deps));
+    background(runtime, handlePhoneMessage(contact, { wamid: e.wamid, body: e.body, media: e.media, raw: e.raw, sentAt: e.eventAt }, deps));
   }
   for (const e of events) {
     if (e.kind === "STATUS") background(runtime, confirmStatus(e, runtime.deps.sleep));
@@ -968,11 +997,12 @@ Deno.serve(
     {
       deps: {
         claude: claudeClient(),
-        send: (to, text2, delayMs, channel) => sendText(config(channel), to, text2, { delayMs }),
+        send: (to, text2, delayMs, instance) => sendText(config(instance), to, text2, { delayMs }),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         now: () => /* @__PURE__ */ new Date(),
         debounceMs: 6e3
       },
+      owner: (instance) => getOwnerNumber(config(instance), fetch),
       // O bot responde DEPOIS de a Evolution receber o "ok": a função continua viva até terminar.
       background: (work) => typeof EdgeRuntime !== "undefined" ? EdgeRuntime.waitUntil(work) : void work
     }

@@ -103,31 +103,42 @@ function claudeClient(options = {}) {
 }
 
 // src/features/chat/channel.ts
-var CURRENT = "wa_channel";
+var CHANNEL = "wa_channel";
+var INSTANCE = "wa_instance";
 var NEXT = "wa_channel_next";
 var PREVIOUS = "wa_channel_previous";
+var OWNER = "wa_owner:";
 var SYNCED = "contacts_synced_at";
 var DEFAULT_CHANNEL = "creava";
 async function loadChannels(fallback = DEFAULT_CHANNEL) {
   const rows = unwrap(
-    await getSupabase().from("settings").select("key,value").in("key", [CURRENT, NEXT, PREVIOUS])
+    await getSupabase().from("settings").select("key,value").in("key", [CHANNEL, INSTANCE, NEXT, PREVIOUS])
   );
-  const get = (key) => rows.find((r) => r.key === key)?.value;
-  return { current: get(CURRENT) || fallback || DEFAULT_CHANNEL, next: get(NEXT) || null, previous: get(PREVIOUS) || null };
+  const get = (key) => rows.find((r) => r.key === key)?.value || null;
+  const channel = get(CHANNEL) ?? (fallback || DEFAULT_CHANNEL);
+  return { channel, current: get(INSTANCE) ?? channel, next: get(NEXT), previous: get(PREVIOUS) };
 }
 var save = async (key, value) => unwrap(
   await getSupabase().from("settings").upsert({ key, value, updated_at: (/* @__PURE__ */ new Date()).toISOString() }, { onConflict: "key" })
 );
 var clear = async (key) => unwrap(await getSupabase().from("settings").delete().eq("key", key));
-var setNextChannel = (name) => save(NEXT, name);
+var setNextChannel = (instance) => save(NEXT, instance);
 var clearNextChannel = () => clear(NEXT);
-async function activateChannel(name, previous) {
+var clearPreviousChannel = () => clear(PREVIOUS);
+var setOwner = (instance, number) => save(OWNER + instance, number);
+async function channelOf(instance) {
+  const row = unwrap(
+    await getSupabase().from("settings").select("value").eq("key", OWNER + instance).maybeSingle()
+  );
+  return row?.value || null;
+}
+async function activateChannel(instance, previous) {
   await clear(SYNCED);
-  await save(PREVIOUS, previous);
-  await save(CURRENT, name);
+  await (previous ? save(PREVIOUS, previous) : clear(PREVIOUS));
+  await save(INSTANCE, instance);
+  await save(CHANNEL, await channelOf(instance) ?? instance);
   await clear(NEXT);
 }
-var clearPreviousChannel = () => clear(PREVIOUS);
 var newChannelName = (current, now = Date.now()) => `${current.split("-")[0]}-${Math.floor(now / 1e3).toString(36)}`;
 
 // src/features/chat/chat.types.ts
@@ -188,7 +199,7 @@ async function insertMessage(m) {
         seen: m.direction === "OUT" ? 1 : 0,
         sent_at: sentAt
       },
-      { onConflict: "wamid", ignoreDuplicates: true }
+      { onConflict: "contact_id,wamid", ignoreDuplicates: true }
     ).select(MESSAGE_COLUMNS)
   );
   if (!rows[0]) return null;
@@ -561,7 +572,7 @@ async function deliver(contact, text, author, delayMs, send) {
   const message = await insertMessage({ contactId: contact.id, direction: "OUT", author, body: text, status: "sending" });
   let sent;
   try {
-    sent = await send(contact.wa_number, text, delayMs, contact.channel);
+    sent = await send(contact.wa_number, text, delayMs);
   } catch (err) {
     await markFailed(message.id).catch(() => void 0);
     throw err;
@@ -673,7 +684,7 @@ async function knownContacts(channel) {
     if (page.length < 1e3) return known;
   }
 }
-async function syncWhatsApp(cfg, fetchImpl, now = /* @__PURE__ */ new Date()) {
+async function syncWhatsApp(cfg, channel, fetchImpl, now = /* @__PURE__ */ new Date()) {
   const [waContacts, waChats] = await Promise.all([listWaContacts(cfg, fetchImpl), listWaChats(cfg, fetchImpl)]);
   const found = /* @__PURE__ */ new Map();
   for (const chat of waChats) {
@@ -702,13 +713,13 @@ async function syncWhatsApp(cfg, fetchImpl, now = /* @__PURE__ */ new Date()) {
       found.set(key, { waNumber, jid: c.remoteJid, name, photo: photo(c.profilePicUrl), last: null });
     }
   }
-  const known = await knownContacts(cfg.instance);
+  const known = await knownContacts(channel);
   const plain = [];
   const withPreview = [];
   for (const [phone, f] of found) {
     const old = known.get(phone);
     const row = {
-      channel: cfg.instance,
+      channel,
       phone,
       wa_number: old?.wa_number ?? f.waNumber,
       name: f.name ?? old?.name ?? null,
@@ -728,9 +739,9 @@ async function syncWhatsApp(cfg, fetchImpl, now = /* @__PURE__ */ new Date()) {
   }
   await upsertAll("chat_contacts", plain, "channel,phone");
   await upsertAll("chat_contacts", withPreview, "channel,phone");
-  const ids = await knownContacts(cfg.instance);
+  const ids = await knownContacts(channel);
   const messages = [...found].flatMap(([phone, f]) => f.last && ids.has(phone) ? [messageRow(ids.get(phone).id, f.last)] : []);
-  await upsertAll("chat_messages", messages, "wamid", true);
+  await upsertAll("chat_messages", messages, "contact_id,wamid", true);
   unwrap(
     await getSupabase().from("settings").upsert({ key: SYNCED, value: now.toISOString(), updated_at: now.toISOString() }, { onConflict: "key" })
   );
@@ -748,7 +759,7 @@ async function loadHistory(contact, cfg, fetchImpl, now = /* @__PURE__ */ new Da
     const e = readMessage(raw);
     if (e && isSettled(e, now)) events.set(e.wamid, e);
   }
-  await upsertAll("chat_messages", [...events.values()].map((e) => messageRow(contact.id, e)), "wamid", true);
+  await upsertAll("chat_messages", [...events.values()].map((e) => messageRow(contact.id, e)), "contact_id,wamid", true);
   return events.size;
 }
 
@@ -796,9 +807,18 @@ async function readQr(cfg, renew, fetchImpl) {
   return connectInstance(cfg, fetchImpl);
 }
 async function finishSwitch(cfg, next, previous, fetchImpl) {
-  await activateChannel(next, cfg.instance);
-  if (previous && previous !== next) await logoutInstance({ ...cfg, instance: previous }, fetchImpl).catch(() => void 0);
-  return { ...cfg, instance: next };
+  const at = (instance) => ({ ...cfg, instance });
+  const number = await getOwnerNumber(at(next), fetchImpl);
+  if (!number) return false;
+  await setOwner(next, number);
+  const before = await getConnectionState(cfg, fetchImpl).catch(() => null);
+  const sameNumber = before === "open" && await getOwnerNumber(cfg, fetchImpl).catch(() => null) === number;
+  const keep = before === "open" && !sameNumber;
+  await activateChannel(next, keep ? cfg.instance : null);
+  for (const old of [previous, sameNumber ? cfg.instance : null]) {
+    if (old && old !== next) await logoutInstance(at(old), fetchImpl).catch(() => void 0);
+  }
+  return true;
 }
 async function handleSendRequest(req, env, deps) {
   const { fetchImpl } = deps;
@@ -848,45 +868,35 @@ async function handleSendRequest(req, env, deps) {
     if (!env.apiUrl || !env.apiKey || !env.instance) {
       return refuse("O servidor do WhatsApp ainda n\xE3o foi configurado (segredos da fun\xE7\xE3o).", 503);
     }
-    const { current, next, previous } = await loadChannels(env.instance);
+    const { channel, current, next, previous } = await loadChannels(env.instance);
     cfg = { ...cfg, instance: current };
     switch (body.action) {
       case "status": {
-        let pending = next !== null;
-        let before = previous;
-        if (next && await getConnectionState({ ...cfg, instance: next }, fetchImpl).catch(() => null) === "open") {
-          cfg = await finishSwitch(cfg, next, previous, fetchImpl);
-          pending = false;
-          before = current;
-        }
+        const entered = next !== null && await getConnectionState({ ...cfg, instance: next }, fetchImpl).catch(() => null) === "open" && await finishSwitch(cfg, next, previous, fetchImpl);
+        const now = entered ? await loadChannels(env.instance) : { channel, current, next, previous };
+        const inUse = { channel: now.channel, pending: now.next !== null, previous: now.previous !== null };
+        cfg = { ...cfg, instance: now.current };
         const [secret, synced] = await Promise.all([readSecret("evolution_webhook_secret"), wasSynced()]);
         const secured = secret !== null;
         try {
           const state = await getConnectionState(cfg, fetchImpl);
           const number = state === "open" ? await getOwnerNumber(cfg, fetchImpl).catch(() => null) : null;
-          return json({ ok: true, secured, synced, pending, previous: before !== null, channel: cfg.instance, number, state });
+          return json({ ok: true, secured, synced, ...inUse, number, state });
         } catch (err) {
-          return json({ ok: true, secured, synced, pending, previous: before !== null, channel: cfg.instance, number: null, state: null, error: errorMessage(err) });
+          return json({ ok: true, secured, synced, ...inUse, number: null, state: null, error: errorMessage(err) });
         }
       }
-      case "connect": {
-        if (await getConnectionState(cfg, fetchImpl).catch(() => null) === null) {
-          try {
-            await createInstance(cfg, void 0, fetchImpl);
-          } catch (err) {
-            if (!/já existe/i.test(errorMessage(err))) throw err;
-          }
-          await renewWebhook(cfg, webhookUrl, fetchImpl);
-        }
-        return json({ ok: true, ...await readQr(cfg, body.renew === true, fetchImpl) });
-      }
-      // Outro número: conexão nova ao lado da atual, que continua valendo até a nova entrar (veja "status").
+      // Todo QR Code usa uma conexão nova, ao lado da atual, que vale até a nova entrar (veja "status").
+      case "connect":
       case "switch": {
+        if (body.action === "connect" && await getConnectionState(cfg, fetchImpl).catch(() => null) === "open") {
+          return json({ ok: true, qr: null, pairingCode: null });
+        }
         const target = { ...cfg, instance: next ?? newChannelName(current) };
         if (await getConnectionState(target, fetchImpl).catch(() => null) === null) {
           let secret = await readSecret("evolution_webhook_secret");
           if (secret === null) {
-            await renewWebhook(cfg, webhookUrl, fetchImpl);
+            await renewWebhook(cfg, webhookUrl, fetchImpl).catch(() => writeSecret("evolution_webhook_secret", randomSecret()));
             secret = await readSecret("evolution_webhook_secret");
           }
           try {
@@ -928,7 +938,7 @@ async function handleSendRequest(req, env, deps) {
         await renewWebhook(cfg, webhookUrl, fetchImpl);
         return json({ ok: true });
       case "sync":
-        return json({ ok: true, ...await syncWhatsApp(cfg, fetchImpl) });
+        return json({ ok: true, ...await syncWhatsApp(cfg, channel, fetchImpl) });
       case "history": {
         const contact = await findContact(Number(body.contactId) || 0);
         if (!contact) return refuse("Contato n\xE3o encontrado.", 404);
@@ -942,13 +952,13 @@ async function handleSendRequest(req, env, deps) {
         if (!phone) return refuse("N\xFAmero inv\xE1lido. Use DDD e n\xFAmero, por exemplo (65) 99999-1234.");
         const [check] = await checkNumbers(cfg, [phone], fetchImpl);
         if (!check?.exists) return refuse("Este n\xFAmero n\xE3o tem WhatsApp.");
-        return json({ ok: true, contactId: (await ensureContact(check.number || phone, null, cfg.instance)).id });
+        return json({ ok: true, contactId: (await ensureContact(check.number || phone, null, channel)).id });
       }
       case "send": {
         const text = String(body.text ?? "").trim();
         const contact = await findContact(Number(body.contactId) || 0);
         if (!contact) return refuse("Contato n\xE3o encontrado. Atualize o Creava para a vers\xE3o nova.", 404);
-        if (contact.channel !== cfg.instance) return refuse("Esta conversa \xE9 do outro n\xFAmero. Atualize a lista.", 409);
+        if (contact.channel !== channel) return refuse("Esta conversa \xE9 do outro n\xFAmero. Atualize a lista.", 409);
         if (!text || text.length > 4e3) return refuse("A mensagem deve ter de 1 a 4000 caracteres.");
         if (contact.opted_out === 1) return refuse("Esta pessoa pediu para n\xE3o receber mensagens.", 403);
         await takeOver(contact, "Voc\xEA assumiu a conversa.");

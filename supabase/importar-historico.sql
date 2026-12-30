@@ -51,4 +51,4 @@ select distinct on (e.wamid)
 from e
 join pessoas p on p.phone = e.chave
 order by e.wamid, e.id
-on conflict (wamid) do nothing;
+on conflict (contact_id, wamid) do nothing;

@@ -30,6 +30,9 @@ export function ConnectionPage({ chat }: { chat: ChatState }) {
     if (!connecting) return;
 
     if (done) {
+      // A conexão de antes voltou sozinha: o código que estava na tela não serve mais.
+      if (server.pending) void cancelSwitch().catch(() => undefined);
+
       setConnecting(null);
       setQr(null);
       setNotice(connecting === "new" ? "Pronto, o Creava está no número novo. Os contatos dele estão chegando." : "Pronto, WhatsApp conectado.");
@@ -87,7 +90,7 @@ export function ConnectionPage({ chat }: { chat: ChatState }) {
   }
 
   function cancel() {
-    if (connecting === "new") void cancelSwitch().then(refreshServer, () => undefined);
+    void cancelSwitch().then(refreshServer, () => undefined);
 
     setConnecting(null);
     setQr(null);

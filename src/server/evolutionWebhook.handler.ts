@@ -1,7 +1,7 @@
 import { handleInbound, handlePhoneMessage } from "../features/bot/bot.service";
 import type { BotDeps } from "../features/bot/bot.service";
 import { applyStatus, ensureContact, insertMessage } from "../features/chat/chat.repository";
-import { loadChannels } from "../features/chat/channel";
+import { channelOf, loadChannels, setOwner } from "../features/chat/channel";
 import type { Contact, Message } from "../features/chat/chat.types";
 import { parseEvolutionPayload } from "../features/evolution/evolution.webhook";
 import type { EvoEvent } from "../features/evolution/evolution.webhook";
@@ -21,7 +21,12 @@ export interface WebhookEnv {
 }
 
 export interface WebhookRuntime {
-  deps: BotDeps;
+  deps: Omit<BotDeps, "send"> & {
+    /** Envia pela instância que recebeu a mensagem. */
+    send: (waNumber: string, text: string, delayMs: number, instance: string) => Promise<{ id: string | null }>;
+  };
+  /** Número que leu o QR Code da instância. */
+  owner: (instance: string) => Promise<string | null>;
   /** Mantém o trabalho rodando depois da resposta (EdgeRuntime.waitUntil). */
   background: (work: Promise<unknown>) => void;
 }
@@ -86,14 +91,28 @@ export async function handleWebhookRequest(
   }
 
   let channel: string;
+  let deps: BotDeps;
   let events: EvoEvent[];
 
   try {
-    const { current, next } = await loadChannels(env.instance);
+    const inUse = await loadChannels(env.instance);
+    const instance = String((payload as { instance?: string } | null)?.instance ?? inUse.current);
 
     // O número novo já recebe enquanto o app confirma a troca; o anterior deixa de contar depois dela.
-    events = parseEvolutionPayload(payload, { instances: next ? [current, next] : [current] });
-    channel = String((payload as { instance?: string } | null)?.instance ?? current);
+    events = parseEvolutionPayload(payload, { instances: inUse.next ? [inUse.current, inUse.next] : [inUse.current] });
+    channel = inUse.channel;
+
+    if (events.length > 0 && instance === inUse.next) {
+      const number = (await channelOf(instance)) ?? (await runtime.owner(instance));
+
+      // Sem saber de quem é, não grava: a Evolution tenta de novo.
+      if (!number) return text("number not known yet", 503);
+
+      await setOwner(instance, number);
+      channel = number;
+    }
+
+    deps = { ...runtime.deps, send: (to, body, delayMs) => runtime.deps.send(to, body, delayMs, instance) };
   } catch {
     return text("storage error", 500);
   }
@@ -131,10 +150,10 @@ export async function handleWebhookRequest(
     return text("storage error", 500);
   }
 
-  for (const [contact, message] of inbound) background(runtime, handleInbound(contact.id, message, runtime.deps));
+  for (const [contact, message] of inbound) background(runtime, handleInbound(contact.id, message, deps));
 
   for (const [contact, e] of phone) {
-    background(runtime, handlePhoneMessage(contact, { wamid: e.wamid, body: e.body!, media: e.media, raw: e.raw, sentAt: e.eventAt }, runtime.deps));
+    background(runtime, handlePhoneMessage(contact, { wamid: e.wamid, body: e.body!, media: e.media, raw: e.raw, sentAt: e.eventAt }, deps));
   }
 
   for (const e of events) {

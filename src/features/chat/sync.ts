@@ -74,7 +74,7 @@ interface Found {
   last: EvoEvent | null;
 }
 
-export async function syncWhatsApp(cfg: EvolutionConfig, fetchImpl: typeof fetch, now = new Date()): Promise<{ contacts: number; chats: number }> {
+export async function syncWhatsApp(cfg: EvolutionConfig, channel: string, fetchImpl: typeof fetch, now = new Date()): Promise<{ contacts: number; chats: number }> {
   const [waContacts, waChats] = await Promise.all([listWaContacts(cfg, fetchImpl), listWaChats(cfg, fetchImpl)]);
   const found = new Map<string, Found>();
 
@@ -118,14 +118,14 @@ export async function syncWhatsApp(cfg: EvolutionConfig, fetchImpl: typeof fetch
     }
   }
 
-  const known = await knownContacts(cfg.instance);
+  const known = await knownContacts(channel);
   const plain: object[] = [];
   const withPreview: object[] = [];
 
   for (const [phone, f] of found) {
     const old = known.get(phone);
     const row = {
-      channel: cfg.instance,
+      channel,
       phone,
       wa_number: old?.wa_number ?? f.waNumber,
       name: f.name ?? old?.name ?? null,
@@ -148,10 +148,10 @@ export async function syncWhatsApp(cfg: EvolutionConfig, fetchImpl: typeof fetch
   await upsertAll("chat_contacts", plain, "channel,phone");
   await upsertAll("chat_contacts", withPreview, "channel,phone");
 
-  const ids = await knownContacts(cfg.instance);
+  const ids = await knownContacts(channel);
   const messages = [...found].flatMap(([phone, f]) => (f.last && ids.has(phone) ? [messageRow(ids.get(phone)!.id, f.last)] : []));
 
-  await upsertAll("chat_messages", messages, "wamid", true);
+  await upsertAll("chat_messages", messages, "contact_id,wamid", true);
   unwrap(
     await getSupabase().from("settings").upsert({ key: SYNCED, value: now.toISOString(), updated_at: now.toISOString() }, { onConflict: "key" }),
   );
@@ -176,7 +176,7 @@ export async function loadHistory(contact: Contact, cfg: EvolutionConfig, fetchI
     if (e && isSettled(e, now)) events.set(e.wamid, e);
   }
 
-  await upsertAll("chat_messages", [...events.values()].map((e) => messageRow(contact.id, e)), "wamid", true);
+  await upsertAll("chat_messages", [...events.values()].map((e) => messageRow(contact.id, e)), "contact_id,wamid", true);
 
   return events.size;
 }
