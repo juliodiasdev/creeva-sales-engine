@@ -45,7 +45,7 @@ CREATE TABLE chat_contacts (
 CREATE TABLE chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   contact_id INTEGER NOT NULL REFERENCES chat_contacts(id) ON DELETE CASCADE,
-  wamid TEXT UNIQUE,
+  wamid TEXT,
   direction TEXT NOT NULL CHECK (direction IN ('IN','OUT')),
   author TEXT NOT NULL,
   body TEXT NOT NULL,
@@ -54,5 +54,6 @@ CREATE TABLE chat_messages (
   status TEXT NOT NULL,
   seen INTEGER NOT NULL DEFAULT 0,
   sent_at TEXT NOT NULL DEFAULT ${NOW},
-  created_at TEXT NOT NULL DEFAULT ${NOW}
+  created_at TEXT NOT NULL DEFAULT ${NOW},
+  UNIQUE (contact_id, wamid)
 );`;

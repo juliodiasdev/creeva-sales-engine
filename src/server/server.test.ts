@@ -18,7 +18,7 @@ import { createAgent } from "../features/bot/agents";
 import { isOptOut } from "../features/bot/optout";
 import { createFlow, menuTemplate, updateFlow } from "../features/flow/flows";
 import { claudeClient } from "../features/ai/anthropic.client";
-import { activateChannel, setNextChannel } from "../features/chat/channel";
+import { activateChannel, loadChannels, setNextChannel } from "../features/chat/channel";
 import { listContacts } from "../features/chat/chat.queries";
 import { ensureContact, insertMessage, lastMessages, updateContact } from "../features/chat/chat.repository";
 
@@ -57,6 +57,7 @@ beforeEach(async () => {
 describe("webhook", () => {
   let pending: Promise<unknown>[];
   let sleep: BotDeps["sleep"];
+  let owner: string | null;
 
   const post = async (payload: unknown, opts: { secret?: string; query?: string; raw?: string } = {}) => {
     const res = await handleWebhookRequest(
@@ -66,7 +67,7 @@ describe("webhook", () => {
         body: opts.raw ?? JSON.stringify(payload),
       }),
       { secret: "segredo", instance: "creava" },
-      { deps: { claude, send, sleep: (ms) => sleep(ms), now, debounceMs: 1 }, background: (p) => void pending.push(p) },
+      { deps: { claude, send, sleep: (ms) => sleep(ms), now, debounceMs: 1 }, owner: async () => owner, background: (p) => void pending.push(p) },
     );
 
     await Promise.all(pending);
@@ -78,6 +79,7 @@ describe("webhook", () => {
 
   beforeEach(async () => {
     pending = [];
+    owner = "5565911112222";
     sleep = async () => undefined;
     await saveBotSettings({ enabled: true, audience: "ALL", disclosure: false });
   });
@@ -249,13 +251,29 @@ describe("webhook", () => {
 
   it("número novo: recebe e responde pela conexão dele; o anterior deixa de contar", async () => {
     await setNextChannel("creava-2");
+    owner = null;
+    expect((await post({ ...event("N1", { conversation: "Oi" }), instance: "creava-2" })).status).toBe(503);
+    expect(messages()).toHaveLength(0);
+
+    owner = "5565911112222";
     await post({ ...event("N1", { conversation: "Oi" }), instance: "creava-2" });
-    expect(contact()).toMatchObject({ channel: "creava-2", phone: PHONE });
+    expect(contact()).toMatchObject({ channel: owner, phone: PHONE });
     expect(send).toHaveBeenLastCalledWith(PHONE, expect.any(String), expect.any(Number), "creava-2");
 
     await activateChannel("creava-2", "creava");
     await say("V1", "Pelo antigo");
-    expect(messages().map((m) => m.wamid)).toEqual(["N1", "out-1"]);
+    await post({ ...event("N2", { conversation: "De novo" }), instance: "creava-2" });
+    expect(messages().map((m) => m.wamid)).toEqual(["N1", "out-1", "N2", "out-2"]);
+    expect(new Set(messages().map((m) => m.contact_id)).size).toBe(1);
+  });
+
+  it("a mesma mensagem cabe nas listas dos dois números", async () => {
+    const [a, b] = [await ensureContact(PHONE, null, "111"), await ensureContact(PHONE, null, "222")];
+    const m = { wamid: "X", direction: "IN", author: "CONTACT", body: "Oi", status: "received" } as const;
+
+    expect(await insertMessage({ ...m, contactId: a.id })).not.toBeNull();
+    expect(await insertMessage({ ...m, contactId: b.id })).not.toBeNull();
+    expect(await insertMessage({ ...m, contactId: b.id })).toBeNull();
   });
 
   it("primeira resposta se apresenta, as outras não", async () => {
@@ -430,19 +448,38 @@ describe("evolution-send", () => {
   describe("trocar de número", () => {
     /** Evolution de mentira: estado de cada conexão. */
     let states: Record<string, string>;
+    /** Número de cada conexão. */
+    let owners: Record<string, string>;
+    const PESSOAL = "5565900000000";
+    const NOVO = "5565911112222";
+    /** O celular leu o QR Code que está na tela. */
+    const read = async (number: string) => {
+      const { next } = await loadChannels();
+
+      states[next!] = "open";
+      owners[next!] = number;
+
+      return (await call({ action: "status" })).body;
+    };
     const calls = () => evo.mock.calls.map(([url, init]) => `${init.method} ${String(url).replace("https://evo", "")}`);
     const novoCanal = () => Object.keys(states).find((n) => n !== "creava")!;
     const connects = () => calls().filter((c) => c.includes("/instance/connect/"));
 
     beforeEach(() => {
       states = { creava: "open" };
+      owners = { creava: PESSOAL };
       evo.mockImplementation(async (url: string, init: RequestInit) => {
         const name = url.split("/").pop()!;
 
         if (url.includes("connectionState")) return states[name] ? reply({ instance: { state: states[name] } }) : reply({ message: "instance does not exist" }, 404);
         if (url.endsWith("/instance/create")) states[JSON.parse(String(init.body)).instanceName] = "connecting";
         if (url.includes("/instance/connect/")) return reply({ base64: "QR" });
-        if (url.includes("fetchInstances")) return reply([{ ownerJid: "5565911112222:7@s.whatsapp.net" }]);
+        if (url.includes("fetchInstances")) {
+          const owner = owners[new URL(url).searchParams.get("instanceName")!];
+
+          return reply([{ ownerJid: owner ? `${owner}:7@s.whatsapp.net` : null }]);
+        }
+        if (url.includes("/instance/logout/")) states[name] = "close";
 
         return reply({});
       });
@@ -458,11 +495,13 @@ describe("evolution-send", () => {
       // O segredo não muda: o número atual continua recebendo.
       expect(await readSecret("evolution_webhook_secret")).toBe("s");
 
+      // Entrou, mas a Evolution ainda não disse o número: espera.
       states[novoCanal()] = "open";
-      expect((await call({ action: "status" })).body).toMatchObject({ channel: novoCanal(), pending: false, previous: true, synced: false, number: "5565911112222" });
+      expect((await call({ action: "status" })).body).toMatchObject({ channel: "creava", pending: true });
+      expect(await read(NOVO)).toMatchObject({ channel: NOVO, pending: false, previous: true, synced: false, number: NOVO });
       expect(await listContacts()).toEqual([]);
 
-      const novo = await ensureContact(PHONE, "Do novo", novoCanal());
+      const novo = await ensureContact(PHONE, "Do novo", NOVO);
       expect((await listContacts()).map((c) => c.name)).toEqual(["Do novo"]);
       await call({ action: "send", contactId: novo.id, text: "oi" });
       expect(calls()).toContain(`POST /message/sendText/${novoCanal()}`);
@@ -478,7 +517,7 @@ describe("evolution-send", () => {
       await call({ action: "switch-back" });
       await call({ action: "previous-logout" });
       expect(calls().filter((c) => c.startsWith("DELETE"))).toEqual(["DELETE /instance/logout/creava"]);
-      expect((await call({ action: "status" })).body).toMatchObject({ channel: novoCanal(), previous: false });
+      expect((await call({ action: "status" })).body).toMatchObject({ channel: NOVO, previous: false });
       expect((await call({ action: "switch-back" })).status).toBe(409);
     });
 
@@ -493,6 +532,41 @@ describe("evolution-send", () => {
       states.creava = "close";
       expect((await call({ action: "connect", renew: true })).body.qr).toBeNull();
       expect(connects()).toHaveLength(2);
+    });
+
+    it("desconectar e ler com outro celular também não mistura; o mesmo número reencontra a sua lista", async () => {
+      await call({ action: "switch" });
+      await read(PESSOAL);
+      await ensureContact(PHONE, "Do pessoal", PESSOAL);
+
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
+      await call({ action: "logout" });
+      expect((await call({ action: "connect" })).body.qr).toMatch(/QR$/);
+      expect(await read(NOVO)).toMatchObject({ channel: NOVO, number: NOVO, previous: false });
+      expect(await listContacts()).toEqual([]);
+
+      vi.setSystemTime(Date.now() + 60_000);
+      await call({ action: "logout" });
+      await call({ action: "connect" });
+      expect(await read(PESSOAL)).toMatchObject({ channel: PESSOAL, previous: false });
+      expect((await listContacts()).map((c) => c.name)).toEqual(["Do pessoal"]);
+      // Nenhuma conexão foi usada por dois números.
+      expect(connects().length).toBe(new Set(connects()).size);
+      vi.useRealTimers();
+    });
+
+    it("lista já misturada: ler de novo com o mesmo celular começa limpo e solta a conexão velha", async () => {
+      owners.creava = NOVO;
+      await ensureContact(PHONE, "Misturado");
+      await call({ action: "switch" });
+      expect(await read(NOVO)).toMatchObject({ channel: NOVO, previous: false, synced: false });
+      expect(await listContacts()).toEqual([]);
+      expect(states.creava).toBe("close");
+    });
+
+    it("já conectado: pedir QR Code não abre nada", async () => {
+      expect((await call({ action: "connect" })).body.qr).toBeNull();
+      expect(connects()).toHaveLength(0);
     });
 
     it("cancelar apaga só a conexão nova", async () => {

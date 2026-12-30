@@ -3,7 +3,7 @@ import type { ClaudeJson, ClaudeTurn } from "../features/ai/anthropic.client";
 import { deliver, takeOver, writeAnswer } from "../features/bot/bot.service";
 import type { Agent } from "../features/bot/agents";
 import { MAX_INSTRUCTIONS, MODELS, loadBotSettings } from "../features/bot/bot.settings";
-import { activateChannel, clearNextChannel, clearPreviousChannel, loadChannels, newChannelName, setNextChannel } from "../features/chat/channel";
+import { activateChannel, clearNextChannel, clearPreviousChannel, loadChannels, newChannelName, setNextChannel, setOwner } from "../features/chat/channel";
 import { ensureContact, findContact } from "../features/chat/chat.repository";
 import { parseTypedPhone } from "../features/chat/phone";
 import { loadHistory, syncWhatsApp, wasSynced } from "../features/chat/sync";
@@ -90,13 +90,30 @@ async function readQr(cfg: EvolutionConfig, renew: boolean, fetchImpl: typeof fe
   return connectInstance(cfg, fetchImpl);
 }
 
-/** O número novo leu o QR Code: ele passa a valer. O de antes segue conectado, para dar para voltar. */
-async function finishSwitch(cfg: EvolutionConfig, next: string, previous: string | null, fetchImpl: typeof fetch): Promise<EvolutionConfig> {
-  await activateChannel(next, cfg.instance);
-  // Só um anterior por vez: o que sobrou de uma troca mais velha sai.
-  if (previous && previous !== next) await logoutInstance({ ...cfg, instance: previous }, fetchImpl).catch(() => undefined);
+/**
+ * O QR Code foi lido: a conexão nova passa a valer. Devolve false enquanto a Evolution ainda não
+ * disse qual número entrou. Outro número: o de antes segue conectado, para dar para voltar.
+ */
+async function finishSwitch(cfg: EvolutionConfig, next: string, previous: string | null, fetchImpl: typeof fetch): Promise<boolean> {
+  const at = (instance: string) => ({ ...cfg, instance });
+  const number = await getOwnerNumber(at(next), fetchImpl);
 
-  return { ...cfg, instance: next };
+  if (!number) return false;
+
+  await setOwner(next, number);
+
+  const before = await getConnectionState(cfg, fetchImpl).catch(() => null);
+  const sameNumber = before === "open" && (await getOwnerNumber(cfg, fetchImpl).catch(() => null)) === number;
+  const keep = before === "open" && !sameNumber;
+
+  await activateChannel(next, keep ? cfg.instance : null);
+
+  // Só um anterior por vez, e nunca o mesmo número ligado duas vezes.
+  for (const old of [previous, sameNumber ? cfg.instance : null]) {
+    if (old && old !== next) await logoutInstance(at(old), fetchImpl).catch(() => undefined);
+  }
+
+  return true;
 }
 
 interface Body {
@@ -182,20 +199,20 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
       return refuse("O servidor do WhatsApp ainda não foi configurado (segredos da função).", 503);
     }
 
-    const { current, next, previous } = await loadChannels(env.instance);
+    const { channel, current, next, previous } = await loadChannels(env.instance);
 
     cfg = { ...cfg, instance: current };
 
     switch (body.action) {
       case "status": {
-        let pending = next !== null;
-        let before = previous;
+        const entered =
+          next !== null &&
+          (await getConnectionState({ ...cfg, instance: next }, fetchImpl).catch(() => null)) === "open" &&
+          (await finishSwitch(cfg, next, previous, fetchImpl));
+        const now = entered ? await loadChannels(env.instance) : { channel, current, next, previous };
+        const inUse = { channel: now.channel, pending: now.next !== null, previous: now.previous !== null };
 
-        if (next && (await getConnectionState({ ...cfg, instance: next }, fetchImpl).catch(() => null)) === "open") {
-          cfg = await finishSwitch(cfg, next, previous, fetchImpl);
-          pending = false;
-          before = current;
-        }
+        cfg = { ...cfg, instance: now.current };
 
         const [secret, synced] = await Promise.all([readSecret("evolution_webhook_secret"), wasSynced()]);
         const secured = secret !== null;
@@ -205,28 +222,19 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
           const state = await getConnectionState(cfg, fetchImpl);
           const number = state === "open" ? await getOwnerNumber(cfg, fetchImpl).catch(() => null) : null;
 
-          return json({ ok: true, secured, synced, pending, previous: before !== null, channel: cfg.instance, number, state });
+          return json({ ok: true, secured, synced, ...inUse, number, state });
         } catch (err) {
-          return json({ ok: true, secured, synced, pending, previous: before !== null, channel: cfg.instance, number: null, state: null, error: errorMessage(err) });
+          return json({ ok: true, secured, synced, ...inUse, number: null, state: null, error: errorMessage(err) });
         }
       }
 
-      case "connect": {
-        if ((await getConnectionState(cfg, fetchImpl).catch(() => null)) === null) {
-          try {
-            await createInstance(cfg, undefined, fetchImpl);
-          } catch (err) {
-            if (!/já existe/i.test(errorMessage(err))) throw err;
-          }
-
-          await renewWebhook(cfg, webhookUrl, fetchImpl);
-        }
-
-        return json({ ok: true, ...(await readQr(cfg, body.renew === true, fetchImpl)) });
-      }
-
-      // Outro número: conexão nova ao lado da atual, que continua valendo até a nova entrar (veja "status").
+      // Todo QR Code usa uma conexão nova, ao lado da atual, que vale até a nova entrar (veja "status").
+      case "connect":
       case "switch": {
+        if (body.action === "connect" && (await getConnectionState(cfg, fetchImpl).catch(() => null)) === "open") {
+          return json({ ok: true, qr: null, pairingCode: null });
+        }
+
         const target = { ...cfg, instance: next ?? newChannelName(current) };
 
         if ((await getConnectionState(target, fetchImpl).catch(() => null)) === null) {
@@ -234,7 +242,7 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
 
           // O segredo é o mesmo para as duas: um novo faria o número atual parar de receber.
           if (secret === null) {
-            await renewWebhook(cfg, webhookUrl, fetchImpl);
+            await renewWebhook(cfg, webhookUrl, fetchImpl).catch(() => writeSecret("evolution_webhook_secret", randomSecret()));
             secret = await readSecret("evolution_webhook_secret");
           }
 
@@ -298,7 +306,7 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
         return json({ ok: true });
 
       case "sync":
-        return json({ ok: true, ...(await syncWhatsApp(cfg, fetchImpl)) });
+        return json({ ok: true, ...(await syncWhatsApp(cfg, channel, fetchImpl)) });
 
       case "history": {
         const contact = await findContact(Number(body.contactId) || 0);
@@ -322,7 +330,7 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
 
         if (!check?.exists) return refuse("Este número não tem WhatsApp.");
 
-        return json({ ok: true, contactId: (await ensureContact(check.number || phone, null, cfg.instance)).id });
+        return json({ ok: true, contactId: (await ensureContact(check.number || phone, null, channel)).id });
       }
 
       case "send": {
@@ -330,7 +338,7 @@ export async function handleSendRequest(req: Request, env: SendEnv, deps: SendDe
         const contact = await findContact(Number(body.contactId) || 0);
 
         if (!contact) return refuse("Contato não encontrado. Atualize o Creava para a versão nova.", 404);
-        if (contact.channel !== cfg.instance) return refuse("Esta conversa é do outro número. Atualize a lista.", 409);
+        if (contact.channel !== channel) return refuse("Esta conversa é do outro número. Atualize a lista.", 409);
         if (!text || text.length > 4000) return refuse("A mensagem deve ter de 1 a 4000 caracteres.");
         if (contact.opted_out === 1) return refuse("Esta pessoa pediu para não receber mensagens.", 403);
 

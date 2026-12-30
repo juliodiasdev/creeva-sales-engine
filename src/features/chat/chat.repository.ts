@@ -75,7 +75,7 @@ export async function insertMessage(m: NewMessage): Promise<Message | null> {
           seen: m.direction === "OUT" ? 1 : 0,
           sent_at: sentAt,
         },
-        { onConflict: "wamid", ignoreDuplicates: true },
+        { onConflict: "contact_id,wamid", ignoreDuplicates: true },
       )
       .select(MESSAGE_COLUMNS),
   ) as Message[];
@@ -132,9 +132,9 @@ const BEFORE: Partial<Record<MessageStatus, MessageStatus[]>> = {
 /** Confirmação do WhatsApp. O estado só avança. Devolve false se a mensagem ainda não existe aqui. */
 export async function applyStatus(wamid: string, status: MessageStatus): Promise<boolean> {
   const db = getSupabase();
-  const found = unwrap(await db.from("chat_messages").select("id").eq("wamid", wamid).maybeSingle());
+  const found = unwrap(await db.from("chat_messages").select("id").eq("wamid", wamid).limit(1)) as { id: number }[];
 
-  if (!found) return false;
+  if (found.length === 0) return false;
 
   unwrap(
     await db
