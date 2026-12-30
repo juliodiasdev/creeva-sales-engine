@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 
-import logo from "../assets/creava-logo.png";
+import logo from "../assets/creava-logo.svg";
 
 import { signIn } from "../lib/auth";
 import { MIN_PASSWORD, resetPassword, sendRecoveryEmail } from "../lib/recovery";

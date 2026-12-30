@@ -54,7 +54,7 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseName: "Creava Digital - Agência ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}"
+          releaseName: "Creava Chatbot ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}"
           releaseBody: "Windows: baixe o .exe. Mac: baixe o .dmg. O Windows pode exibir o aviso do SmartScreen: clique em Mais informações → Executar assim mesmo."
           releaseDraft: false
           prerelease: false

@@ -1,7 +1,7 @@
 import { Bot, LogOut, MessagesSquare, SlidersHorizontal, Smartphone, UsersRound, Workflow } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
-import logo from "../assets/creava-logo.png";
+import logo from "../assets/creava-logo.svg";
 
 export type PageId = "inbox" | "contacts" | "agents" | "flows" | "bot" | "connection";
 
